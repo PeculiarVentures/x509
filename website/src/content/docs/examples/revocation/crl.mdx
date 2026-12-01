@@ -1,0 +1,13 @@
+---
+title: "Create and check a CRL"
+sidebar:
+  order: 1
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+A certificate revocation list (CRL) is a signed list of serial numbers that the CA has revoked before they expired. Create one, check its signature with the CA certificate, and look up whether a certificate is on it.
+
+<RunnableExample file="revocation/crl" />
+
+**API:** [`X509CrlGenerator`](/x509/docs/api/classes/x509crlgenerator/), [`X509Crl`](/x509/docs/api/classes/x509crl/), [`X509CrlEntry`](/x509/docs/api/classes/x509crlentry/), [`X509CrlReason`](/x509/docs/api/enumerations/x509crlreason/)

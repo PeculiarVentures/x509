@@ -1,0 +1,13 @@
+---
+title: "Issue and verify a certificate"
+sidebar:
+  order: 3
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+A CA signs a certificate for a server's public key. To check that a certificate was issued by a CA, pass the issuer certificate as `publicKey` to `verify()`: x509 then imports the issuer key with the hash of the certificate's signature algorithm. A `CryptoKey` is used as is, so it must already match that algorithm, for example `issuer.publicKey.export({ name: "RSASSA-PKCS1-v1_5", hash: "SHA-384" }, ["verify"])` for a certificate signed with `sha384WithRSAEncryption`.
+
+<RunnableExample file="certificates/issue-certificate" />
+
+**API:** [`X509CertificateGenerator`](/x509/docs/api/classes/x509certificategenerator/), [`X509Certificate.verify()`](/x509/docs/api/classes/x509certificate/#verify), [`AuthorityKeyIdentifierExtension`](/x509/docs/api/classes/authoritykeyidentifierextension/)

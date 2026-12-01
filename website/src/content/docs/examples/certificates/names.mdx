@@ -1,0 +1,13 @@
+---
+title: "Distinguished names"
+sidebar:
+  order: 4
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+Subject and issuer names are distinguished names. `Name` parses the RFC 4514 string form (`CN=…, O=…`), converts to and from JSON, and reads attributes by short name or OID. Generators accept the string form, a `Name`, or the JSON form.
+
+<RunnableExample file="certificates/names" />
+
+**API:** [`Name`](/x509/docs/api/classes/name/)
