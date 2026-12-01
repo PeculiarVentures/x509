@@ -1,0 +1,13 @@
+---
+title: "Read a certificate"
+sidebar:
+  order: 1
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+Parse a PEM certificate and read its subject, issuer, serial number, validity period, public key and extensions. `getExtension()` takes an extension class and returns a typed object, or `null` when the certificate doesn't have that extension. `toString("text")` prints the whole certificate in a readable form.
+
+<RunnableExample file="certificates/parse-certificate" />
+
+**API:** [`X509Certificate`](/x509/docs/api/classes/x509certificate/), [`Name`](/x509/docs/api/classes/name/), [`SubjectAlternativeNameExtension`](/x509/docs/api/classes/subjectalternativenameextension/), [`KeyUsagesExtension`](/x509/docs/api/classes/keyusagesextension/)

@@ -1,0 +1,13 @@
+---
+title: "Issue a certificate from a request"
+sidebar:
+  order: 2
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+The CA side of a request: check the request's signature, then issue a certificate for its subject and public key. Requested extensions are only a wish list. The CA picks which ones to copy and sets the rest itself.
+
+<RunnableExample file="requests/sign-csr" />
+
+**API:** [`Pkcs10CertificateRequest`](/x509/docs/api/classes/pkcs10certificaterequest/), [`X509CertificateGenerator`](/x509/docs/api/classes/x509certificategenerator/)
