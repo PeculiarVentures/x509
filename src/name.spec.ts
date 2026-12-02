@@ -137,6 +137,67 @@ describe("Name", () => {
       const name = new x509.Name(text);
       expect(name.toString()).toBe('CN=here is a test message with \\"\\,\\" character+CN=It includes \\< \\> \\+ escaped characters\\ ');
     });
+
+    it("escapes each character once", () => {
+      expect(new x509.Name([{ CN: [{ utf8String: " " }] }]).toString()).toBe("CN=\\ ");
+      expect(new x509.Name([{ CN: [{ utf8String: "a\n\r\tb\n" }] }]).toString()).toBe("CN=a\\0A\\0D\\09b\\0A");
+      expect(new x509.Name([{ CN: [{ utf8String: "a\0b\0" }] }]).toString()).toBe("CN=a\\00b\\00");
+    });
+
+    it("round-trips values with special characters", () => {
+      const values = [" ", "#", " # ", "  a  ", "\\", "a\\", "\\0a", "a\n\nb", "\t\t", "a\0b", 'say "hi"', '"quoted"', "#cafe", "a,b+c=d;e", "Привет\r\n"];
+      for (const value of values) {
+        const text = new x509.Name([{ CN: [{ utf8String: value }] }, { O: [{ utf8String: value }] }]).toString();
+        const name = new x509.Name(text);
+        expect(name.getField("CN")).toEqual([value]);
+        expect(name.getField("O")).toEqual([value]);
+        expect(new x509.Name(name.toJSON()).toString()).toBe(text);
+      }
+    });
+
+    it("ends a value at a separator after an escaped backslash", () => {
+      expect(new x509.Name("CN=a\\\\, O=b").toJSON()).toEqual([{ CN: ["a\\\\"] }, { O: ["b"] }]);
+      expect(new x509.Name("CN=a\\\\+O=b").toJSON()).toEqual([{ CN: ["a\\\\"], O: ["b"] }]);
+      expect(new x509.Name('CN="a\\\\", O=b').toJSON()).toEqual([{ CN: ["a\\\\"] }, { O: ["b"] }]);
+    });
+
+    it("decodes hex pairs as UTF-8", () => {
+      expect(new x509.Name("CN=a\\09b\\0d\\0A").toJSON()).toEqual([{ CN: ["a\tb\r\n"] }]);
+      expect(new x509.Name("CN=\\D0\\9F\\D1\\80\\D0\\B8").toJSON()).toEqual([{ CN: ["При"] }]);
+      expect(new x509.Name("CN=\\4F\\2C").toJSON()).toEqual([{ CN: ["O,"] }]);
+      expect(new x509.Name("CN=\\\\0a").getField("CN")).toEqual(["\\0a"]);
+      expect(new x509.Name("CN=a\\EF\\BB\\BF").toJSON()).toEqual([{ CN: ["a﻿"] }]);
+    });
+
+    it("throws on hex pairs that are not UTF-8", () => {
+      expect(() => new x509.Name("CN=Caf\\E9")).toThrow("Cannot decode '\\E9' as UTF-8");
+    });
+
+    it("keeps quotes inside an unquoted value", () => {
+      expect(new x509.Name('CN=say "hi" there').toJSON()).toEqual([{ CN: ['say "hi" there'] }]);
+    });
+
+    it("throws on text that is not an attribute", () => {
+      expect(() => new x509.Name("CN=a, garbage, O=b")).toThrow("at position 6");
+      expect(() => new x509.Name("CN=a;b")).toThrow("at position 5");
+      expect(() => new x509.Name("CN=a\\")).toThrow("at position 0");
+      expect(() => new x509.Name("CN=a++O=b")).toThrow("at position 5");
+      expect(() => new x509.Name("CN=a+")).toThrow("at position 5");
+      expect(() => new x509.Name("CN=a+ ")).toThrow("at position 6");
+    });
+
+    it("accepts the RFC 2253 section 4 forms", () => {
+      expect(new x509.Name("CN=a; O=b;C=c").toString()).toBe("CN=a, O=b, C=c");
+      expect(new x509.Name("CN = a , O= b +OU =c").toJSON()).toEqual([{ CN: ["a"] }, { O: ["b"], OU: ["c"] }]);
+      expect(new x509.Name('CN= "a, b" ; O=\\ b\\ ').toJSON()).toEqual([{ CN: ["a, b"] }, { O: [" b "] }]);
+      expect(new x509.Name("CN=a\\\\ , O=b\\  ").toString()).toBe("CN=a\\\\, O=b\\ ");
+    });
+
+    it("throws on long values that end in a lone backslash", () => {
+      for (const value of [" ", "a", '"', "\\\\", ' "', " =", " ;", "a "]) {
+        expect(() => new x509.Name(`CN=${value.repeat(100000)}\\`)).toThrow("Cannot parse name");
+      }
+    });
   });
 
   it("json", () => {
@@ -162,6 +223,13 @@ describe("Name", () => {
     expect(hex.encode(name.toArrayBuffer())).toBe(
       "3071310e300c060355040313056e616d65313139300c060355040313056e616d6532300c060355040313056e616d6533301b06092a864886f70d010901160e736f6d6540656d61696c2e636f6d3124300a06042a030405040201023016060a0992268993f22c6401191608736f6d652e636f6d",
     );
+  });
+
+  it("escapes JSON values the constructor would otherwise change", () => {
+    const name = new x509.Name([{ CN: [{ utf8String: "#cafe" }] }, { O: [{ utf8String: '"quoted"' }] }, { OU: [{ utf8String: "C:\\dir" }] }]);
+    const json = name.toJSON();
+    expect(json).toEqual([{ CN: ["\\#cafe"] }, { O: ['\\"quoted"'] }, { OU: ["C:\\\\dir"] }]);
+    expect(new x509.Name(json).toString()).toBe(name.toString());
   });
 
   it("parse with odd , marks", () => {
@@ -194,6 +262,28 @@ describe("Name", () => {
       "30663119301706052a030405010c0e736f6d6540656d61696c2e636f6d3116301406052a03040502130b3139322e3136382e302e313131302f06052a030405030c267b38656531336535332d326331632d343262622d386466372d3339393237633062646262367d",
     );
     expect(name.toJSON()).toEqual([{ Email: ["some@email.com"] }, { IP: ["192.168.0.1"] }, { GUID: ["{8ee13e53-2c1c-42bb-8df7-39927c0bdbb6}"] }]);
+  });
+
+  it("extra names with digits and hyphens", () => {
+    const name = new x509.Name("GUID2=a, x-custom=b", { GUID2: "1.2.3.4.5.1", "x-custom": "1.2.3.4.5.2" });
+    expect(name.toJSON()).toEqual([{ GUID2: ["a"] }, { "x-custom": ["b"] }]);
+  });
+
+  it("matches type names case-insensitively", () => {
+    const name = new x509.Name("cn=a, Email=b", { EMAIL: "1.2.3.4.5.1" });
+    expect(name.toString()).toBe("CN=a, EMAIL=b");
+    expect(name.getField("Cn")).toEqual(["a"]);
+  });
+
+  it("accepts an OID prefix on OID types (RFC 2253)", () => {
+    expect(new x509.Name("OID.2.5.4.3=a, oid.2.5.4.10=b").toString()).toBe("CN=a, O=b");
+    expect(() => new x509.Name("OID.CN=a")).toThrow("at position 0");
+  });
+
+  it("throws on an unknown type name", () => {
+    expect(() => new x509.Name("XX=a")).toThrow("Cannot get OID for name type 'XX'");
+    expect(() => new x509.Name("constructor=a")).toThrow("Cannot get OID for name type 'constructor'");
+    expect(() => new x509.Name([{ toString: ["a"] }])).toThrow("Cannot get OID for name type 'toString'");
   });
 
   it("use Utf8String for Common name", () => {
@@ -308,6 +398,11 @@ describe("NameIdentifier", () => {
       {
         name: "existing name",
         args: "CN",
+        want: "2.5.4.3",
+      },
+      {
+        name: "existing name in another case",
+        args: "cn",
         want: "2.5.4.3",
       },
       {
