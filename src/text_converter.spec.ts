@@ -189,6 +189,26 @@ describe("text", () => {
     });
   });
 
+  describe("OidSerializer", () => {
+    const tests: [oid: string, name: string][] = [
+      ["2.16.840.1.101.3.4.3.17", "ML-DSA-44"],
+      ["2.16.840.1.101.3.4.3.18", "ML-DSA-65"],
+      ["2.16.840.1.101.3.4.3.19", "ML-DSA-87"],
+      ["2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s"],
+      ["2.16.840.1.101.3.4.3.31", "SLH-DSA-SHAKE-256f"],
+    ];
+    for (const [oid, name] of tests) {
+      it(`${oid} → ${name}`, () => {
+        expect(x509.OidSerializer.toString(oid)).toBe(name);
+      });
+    }
+
+    it("names the algorithm of an SLH-DSA public key (RFC 9909, Appendix C.1)", () => {
+      const key = new x509.PublicKey("MDAwCwYJYIZIAWUDBAMUAyEAK4EJ7Hd8qk4fAkzPz5SX2ZGAUJKA9CVq8rB6+AKJtJQ=");
+      expect(key.toString("text")).toContain("  Algorithm: SLH-DSA-SHA2-128s\n");
+    });
+  });
+
   describe("pki objects", async () => {
     const tests: {
       name: string;

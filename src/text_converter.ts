@@ -2,6 +2,7 @@ import * as asn1Cms from "@peculiar/asn1-cms";
 import * as asn1Ecc from "@peculiar/asn1-ecc";
 import * as asn1Rsa from "@peculiar/asn1-rsa";
 import * as asn1X509 from "@peculiar/asn1-x509";
+import * as asn1Pq from "@peculiar/asn1-x509-post-quantum";
 import { isBufferSource, toUint8Array } from "@peculiar/utils";
 import { EcAlgorithm } from "./ec_algorithm";
 
@@ -81,6 +82,21 @@ export abstract class OidSerializer {
     [asn1Ecc.id_ecdsaWithSHA256]: "ecdsaWithSHA256",
     [asn1Ecc.id_ecdsaWithSHA384]: "ecdsaWithSHA384",
     [asn1Ecc.id_ecdsaWithSHA512]: "ecdsaWithSHA512",
+    [asn1Pq.id_ml_dsa_44]: "ML-DSA-44",
+    [asn1Pq.id_ml_dsa_65]: "ML-DSA-65",
+    [asn1Pq.id_ml_dsa_87]: "ML-DSA-87",
+    [asn1Pq.id_slh_dsa_sha2_128s]: "SLH-DSA-SHA2-128s",
+    [asn1Pq.id_slh_dsa_sha2_128f]: "SLH-DSA-SHA2-128f",
+    [asn1Pq.id_slh_dsa_sha2_192s]: "SLH-DSA-SHA2-192s",
+    [asn1Pq.id_slh_dsa_sha2_192f]: "SLH-DSA-SHA2-192f",
+    [asn1Pq.id_slh_dsa_sha2_256s]: "SLH-DSA-SHA2-256s",
+    [asn1Pq.id_slh_dsa_sha2_256f]: "SLH-DSA-SHA2-256f",
+    [asn1Pq.id_slh_dsa_shake_128s]: "SLH-DSA-SHAKE-128s",
+    [asn1Pq.id_slh_dsa_shake_128f]: "SLH-DSA-SHAKE-128f",
+    [asn1Pq.id_slh_dsa_shake_192s]: "SLH-DSA-SHAKE-192s",
+    [asn1Pq.id_slh_dsa_shake_192f]: "SLH-DSA-SHAKE-192f",
+    [asn1Pq.id_slh_dsa_shake_256s]: "SLH-DSA-SHAKE-256s",
+    [asn1Pq.id_slh_dsa_shake_256f]: "SLH-DSA-SHAKE-256f",
     [asn1X509.id_kp_serverAuth]: "TLS WWW server authentication",
     [asn1X509.id_kp_clientAuth]: "TLS WWW client authentication",
     [asn1X509.id_kp_codeSigning]: "Code Signing",
