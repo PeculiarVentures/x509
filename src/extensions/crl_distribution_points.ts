@@ -73,7 +73,7 @@ export class CRLDistributionPointsExtension extends Extension {
         dpObj["Reasons"] = dp.reasons.toString();
       }
       if (dp.cRLIssuer) {
-        dpObj["CRL Issuer"] = dp.cRLIssuer.map((issuer) => issuer.toString()).join(", ");
+        dpObj["CRL Issuer"] = dp.cRLIssuer.map((issuer) => new GeneralName(issuer).toString()).join(", ");
       }
 
       return dpObj;
