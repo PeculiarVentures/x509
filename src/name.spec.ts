@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import * as asn1Schema from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { hex } from "@peculiar/utils";
+import { hex, toArrayBuffer } from "@peculiar/utils";
 import * as x509 from "./index";
 
 describe("Name", () => {
@@ -182,6 +182,54 @@ describe("Name", () => {
     expect(multiValued.toString()).toBe("CN=A=B=C+OU=D=E");
   });
 
+  // https://github.com/PeculiarVentures/x509/issues/172
+  describe("RFC 4514 descriptors STREET and UID", () => {
+    const der = "302e3114301206035504090c0b4d61696e2053747265657431163014060a0992268993f22c6401010c066a736d697468";
+
+    it("parses and serializes from string", () => {
+      const name = new x509.Name("STREET=Main Street, UID=jsmith");
+      expect(name.toString()).toBe("STREET=Main Street, UID=jsmith");
+      expect(name.getField("2.5.4.9")).toEqual(["Main Street"]);
+      expect(name.getField("0.9.2342.19200300.100.1.1")).toEqual(["jsmith"]);
+    });
+
+    it("parses and looks up the descriptors case-insensitively", () => {
+      const name = new x509.Name("street=Main Street, Uid=jsmith");
+      expect(name.toString()).toBe("STREET=Main Street, UID=jsmith");
+      expect(name.getField("street")).toEqual(["Main Street"]);
+      expect(name.getField("STREET")).toEqual(["Main Street"]);
+      expect(name.getField("UID")).toEqual(["jsmith"]);
+      expect(name.getField("uid")).toEqual(["jsmith"]);
+    });
+
+    it("parses from JSON", () => {
+      const name = new x509.Name([{ STREET: ["Main Street"] }, { uid: [{ utf8String: "jsmith" }] }]);
+      expect(name.toString()).toBe("STREET=Main Street, UID=jsmith");
+      expect(name.toJSON()).toEqual([{ STREET: ["Main Street"] }, { UID: ["jsmith"] }]);
+    });
+
+    it("serializes the OIDs with their descriptors", () => {
+      const name = new x509.Name(toArrayBuffer(hex.decode(der)));
+      expect(name.toString()).toBe("STREET=Main Street, UID=jsmith");
+      expect(name.toJSON()).toEqual([{ STREET: ["Main Street"] }, { UID: ["jsmith"] }]);
+      expect(new x509.Name("2.5.4.9=Main Street+0.9.2342.19200300.100.1.1=jsmith").toString()).toBe("STREET=Main Street+UID=jsmith");
+    });
+
+    it("round-trips through DER", () => {
+      const name = new x509.Name(toArrayBuffer(hex.decode(der)));
+      const parsed = new x509.Name(name.toString());
+      expect(parsed.getField("STREET")).toEqual(["Main Street"]);
+      expect(parsed.getField("UID")).toEqual(["jsmith"]);
+      expect(new x509.Name(parsed.toArrayBuffer()).toString()).toBe(name.toString());
+    });
+
+    it("keeps extra names", () => {
+      const name = new x509.Name("street=Main Street, email=some@email.com", { Email: "1.2.3.4.5.1" });
+      expect(name.toString()).toBe("STREET=Main Street, Email=some@email.com");
+      expect(name.getField("EMAIL")).toEqual(["some@email.com"]);
+    });
+  });
+
   it("extra names", () => {
     const text = "Email=some@email.com, IP=192.168.0.1, GUID={8ee13e53-2c1c-42bb-8df7-39927c0bdbb6}";
     const name = new x509.Name(text, {
@@ -242,6 +290,11 @@ describe("Name", () => {
       {
         name: "use name:CN",
         args: "CN",
+        want: ["n1", "n2", "n3"],
+      },
+      {
+        name: "use name in another case:cn",
+        args: "cn",
         want: ["n1", "n2", "n3"],
       },
       {
@@ -308,6 +361,11 @@ describe("NameIdentifier", () => {
       {
         name: "existing name",
         args: "CN",
+        want: "2.5.4.3",
+      },
+      {
+        name: "existing name in another case",
+        args: "cn",
         want: "2.5.4.3",
       },
       {

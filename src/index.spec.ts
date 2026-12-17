@@ -210,6 +210,14 @@ describe("issues", () => {
     expect(new x509.X509Certificate(cert.rawData).rawData.byteLength).toBe(cert.rawData.byteLength);
     expect(new x509.X509Certificates(pkcs7)).toHaveLength(1);
   });
+
+  it("#172 - STREET and UID descriptors are recognized", () => {
+    // https://github.com/PeculiarVentures/x509/issues/172
+    const name = new x509.Name("STREET=Main Street, UID=jsmith");
+    expect(name.getField("street")).toEqual(["Main Street"]);
+    expect(name.getField("UID")).toEqual(["jsmith"]);
+    expect(name.toString()).toBe("STREET=Main Street, UID=jsmith");
+  });
 });
 
 describe("crypto", () => {
