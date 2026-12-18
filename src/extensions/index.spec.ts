@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll } from "vitest";
+import { AsnConvert } from "@peculiar/asn1-schema";
+import * as asn1X509 from "@peculiar/asn1-x509";
+import { hex } from "@peculiar/utils";
 import type { CertificateIdentifier, JsonGeneralNames } from "../index";
-import { AuthorityInfoAccessExtension, AuthorityKeyIdentifierExtension, CRLDistributionPointsExtension, IssuerAlternativeNameExtension, cryptoProvider } from "../index";
+import { AuthorityInfoAccessExtension, AuthorityKeyIdentifierExtension, CRLDistributionPointsExtension, GeneralName, IssuerAlternativeNameExtension, cryptoProvider } from "../index";
 import { PublicKey } from "../public_key";
 
 describe("Extensions", () => {
@@ -11,6 +14,39 @@ describe("Extensions", () => {
         const ext = new CRLDistributionPointsExtension(urls);
         expect(ext.toString("text")).toBe(["CRL Distribution Points:", "  Distribution Point:", "    URL: http://example.com"].join("\n"));
         expect(ext.toString("hex")).toBe("30230603551d1f041c301a3018a016a0148612687474703a2f2f6578616d706c652e636f6d");
+      });
+    });
+
+    describe("toTextObject", () => {
+      it("should print the CRL issuer names", () => {
+        const crlIssuer = AsnConvert.parse(new GeneralName("dn", "CN=CRL Issuer").rawData, asn1X509.GeneralName);
+        const ext = new CRLDistributionPointsExtension([
+          new asn1X509.DistributionPoint({
+            distributionPoint: new asn1X509.DistributionPointName({
+              fullName: [new asn1X509.GeneralName({ uniformResourceIdentifier: "http://example.com/crl" })],
+            }),
+            cRLIssuer: [crlIssuer],
+          }),
+        ]);
+        expect(ext.toString("text")).toBe(["CRL Distribution Points:", "  Distribution Point:", "    URL: http://example.com/crl", "    CRL Issuer: DN: CN=CRL Issuer"].join("\n"));
+      });
+
+      it("should print a name that GeneralName does not support as hex", () => {
+        // An otherName that is neither a GUID nor a UPN
+        const otherName = new asn1X509.GeneralName({
+          otherName: new asn1X509.OtherName({ typeId: "1.2.3.4", value: new Uint8Array([0x0c, 0x01, 0x78]).buffer }),
+        });
+        const ext = new CRLDistributionPointsExtension([
+          new asn1X509.DistributionPoint({
+            distributionPoint: new asn1X509.DistributionPointName({
+              fullName: [new asn1X509.GeneralName({ uniformResourceIdentifier: "http://example.com/crl" })],
+            }),
+            cRLIssuer: [otherName],
+          }),
+        ]);
+        expect(ext.toString("text")).toBe(
+          ["CRL Distribution Points:", "  Distribution Point:", "    URL: http://example.com/crl", `    CRL Issuer: ${hex.encode(AsnConvert.serialize(otherName))}`].join("\n"),
+        );
       });
     });
   });
