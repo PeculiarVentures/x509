@@ -1,17 +1,12 @@
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
-import {
-  Certificate,
-  CRLReason,
-  CRLReasons,
-  Extension as AsnExtension,
-  Name as AsnName,
-} from "@peculiar/asn1-x509";
+import { Certificate, CRLReason, CRLReasons, Extension as AsnExtension, Name as AsnName } from "@peculiar/asn1-x509";
 import { container } from "tsyringe";
 import { AlgorithmProvider, diAlgorithmProvider } from "../algorithm";
-import { diAsnSignatureFormatter, IAsnSignatureFormatter } from "../asn_signature_formatter";
+import type { IAsnSignatureFormatter } from "../asn_signature_formatter";
+import { diAsnSignatureFormatter } from "../asn_signature_formatter";
 import { Extension } from "../extension";
 import { cryptoProvider } from "../provider";
-import { HashedAlgorithm } from "../types";
+import type { HashedAlgorithm } from "../types";
 import { X509Certificate } from "../x509_cert";
 import {
   BasicOCSPResponse,
@@ -27,7 +22,8 @@ import {
   SingleResponse,
   Version,
 } from "@peculiar/asn1-ocsp";
-import { OcspSingleStatus, OcspResponse } from "./ocsp_response";
+import type { OcspSingleStatus } from "./ocsp_response";
+import { OcspResponse } from "./ocsp_response";
 import { OcspCertId } from "./ocsp_cert_id";
 
 export interface BasicOcspSingleResponseParams {
@@ -59,15 +55,10 @@ export class BasicOcspResponseGenerator {
    * @param params Create parameters
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public static async create(
-    params: BasicOcspResponseCreateParams,
-    crypto = cryptoProvider.get(),
-  ): Promise<OcspResponse> {
+  public static async create(params: BasicOcspResponseCreateParams, crypto = cryptoProvider.get()): Promise<OcspResponse> {
     const producedAt = params.producedAt || new Date();
 
-    const responderName = params.responderCert
-      ? params.responderCert.subjectName
-      : params.issuer.subjectName;
+    const responderName = params.responderCert ? params.responderCert.subjectName : params.issuer.subjectName;
     const asnResponderName = AsnConvert.parse(responderName.toArrayBuffer(), AsnName);
     const responderID = new ResponderID({
       byName: asnResponderName,
@@ -81,10 +72,7 @@ export class BasicOcspResponseGenerator {
       } else if (item.status === "revoked") {
         certStatus.revoked = new RevokedInfo({
           revocationTime: item.revocationTime || item.thisUpdate,
-          revocationReason:
-            item.revocationReason === undefined
-              ? undefined
-              : new CRLReason(item.revocationReason as CRLReasons),
+          revocationReason: item.revocationReason === undefined ? undefined : new CRLReason(item.revocationReason as CRLReasons),
         });
       } else {
         certStatus.unknown = null;
@@ -97,9 +85,7 @@ export class BasicOcspResponseGenerator {
         nextUpdate: item.nextUpdate,
       });
       if (item.singleExtensions?.length) {
-        single.singleExtensions = item.singleExtensions.map((o) =>
-          AsnConvert.parse(o.rawData, AsnExtension),
-        );
+        single.singleExtensions = item.singleExtensions.map((o) => AsnConvert.parse(o.rawData, AsnExtension));
       }
       singles.push(single);
     }
@@ -111,9 +97,7 @@ export class BasicOcspResponseGenerator {
       responses: singles,
     });
     if (params.responseExtensions?.length) {
-      responseData.responseExtensions = params.responseExtensions.map((o) =>
-        AsnConvert.parse(o.rawData, AsnExtension),
-      );
+      responseData.responseExtensions = params.responseExtensions.map((o) => AsnConvert.parse(o.rawData, AsnExtension));
     }
 
     const defaultSigningAlgorithm = { hash: "SHA-256" };
@@ -129,9 +113,7 @@ export class BasicOcspResponseGenerator {
     const tbs = AsnConvert.serialize(responseData);
     const signature = await crypto.subtle.sign(signingAlgorithm, params.signingKey, tbs);
 
-    const signatureFormatters = container
-      .resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter)
-      .reverse();
+    const signatureFormatters = container.resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter).reverse();
     let asnSignature: ArrayBuffer | null = null;
     for (const formatter of signatureFormatters) {
       asnSignature = formatter.toAsnSignature(signingAlgorithm, signature);

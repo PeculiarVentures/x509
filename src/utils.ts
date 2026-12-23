@@ -1,5 +1,79 @@
-import { BufferSourceConverter, Convert } from "pvtsutils";
+import { hex, toUint8Array } from "@peculiar/utils";
+import type { BufferSourceLike } from "@peculiar/utils";
 import { cryptoProvider } from "./provider";
+import type { ParseOptions } from "./types";
+
+/**
+ * Hex text as `pvtsutils` 1.x read it: spaces, tabs and line breaks are ignored, an odd number of
+ * digits gets a leading zero, and `0x` prefixes or other separators are rejected.
+ */
+export const hexOptions: hex.HexDecodeOptions = {
+  allowPrefix: false,
+  allowOddLength: true,
+  separators: [" ", "\t", "\n", "\r"],
+};
+
+/**
+ * Returns the encoded length of the first BER element in `data` (identifier, length and
+ * content octets), or `undefined` for the indefinite-length form, whose end is only known
+ * after parsing the content. `data` must start with a complete, parsed element header.
+ */
+function getElementLength(data: Uint8Array): number | undefined {
+  let offset = 1;
+  if ((data[0]! & 0x1f) === 0x1f) {
+    // High tag number form: the tag continues while bit 8 is set
+    while (data[offset++]! & 0x80);
+  }
+  const first = data[offset++]!;
+  if (first === 0x80) {
+    return undefined;
+  }
+  if (first < 0x80) {
+    return offset + first;
+  }
+  let length = 0;
+  for (let i = 0; i < (first & 0x7f); i++) {
+    length = length * 256 + data[offset++]!;
+  }
+  return offset + length;
+}
+
+/**
+ * Throws when `data` continues after its first ASN.1 element. `AsnConvert.parse` reads only
+ * the first element, so trailing bytes would otherwise be accepted and kept in `rawData`
+ * (and in thumbprints). Indefinite-length input is not checked.
+ * @param data BER/DER encoded data that was parsed successfully
+ */
+export function assertSingleAsnElement(data: BufferSourceLike): void {
+  const bytes = toUint8Array(data);
+  const length = getElementLength(bytes);
+  if (length !== undefined && length !== bytes.byteLength) {
+    throw new Error(`Unexpected data after the ASN.1 structure: ${bytes.byteLength - length} trailing bytes`);
+  }
+}
+
+/**
+ * Parse options for DER this library produced itself.
+ *
+ * Objects here keep their value as DER and re-parse it to derive the ASN.1 view, so
+ * creating one involves several serialize/parse round-trips of bytes built from
+ * structures already in memory. The `asn1js` limits exist to bound untrusted input;
+ * applying them to those round-trips protects nothing and caps what a caller may build
+ * (10000 nodes is roughly 2500 RDNs). So limits apply to DER the caller handed us -- the
+ * `raw` / `AsnEncodedType` constructors, and a raw `publicKey` -- and not to ours.
+ *
+ * Note that an object built this way stores these options, so its lazy accessors are
+ * unlimited too, including for foreign DER embedded in it. Bound such input on the way in
+ * with {@link ExtensionFactory.create} or a concrete extension class, which parse the
+ * value; `new Extension(raw)` only parses the wrapper.
+ */
+export const selfProducedParseOptions: ParseOptions = {
+  berOptions: {
+    maxDepth: Infinity,
+    maxNodes: Infinity,
+    maxContentLength: Infinity,
+  },
+};
 
 /**
  * Encodes serial number bytes as the content octets of a positive ASN.1 INTEGER by:
@@ -41,7 +115,7 @@ function toPositiveIntegerOctets(input: Uint8Array): ArrayBuffer {
  * @returns Serial number as ArrayBuffer
  */
 export function normalizeCertificateSerialNumber(input: string | undefined): ArrayBuffer {
-  return toPositiveIntegerOctets(BufferSourceConverter.toUint8Array(Convert.FromHex(input || "")));
+  return toPositiveIntegerOctets(toUint8Array(hex.decode(input || "", hexOptions)));
 }
 
 /**
@@ -58,15 +132,9 @@ export function normalizeCertificateSerialNumber(input: string | undefined): Arr
  * @param crypto Crypto provider for random number generation
  * @returns RFC 5280 compliant serial number as ArrayBuffer
  */
-export function generateCertificateSerialNumber(
-  input: string | undefined,
-  crypto = cryptoProvider.get(),
-): ArrayBuffer {
-  const inputView = BufferSourceConverter.toUint8Array(Convert.FromHex(input || ""));
-  const serialNumber =
-    inputView.length && inputView.some((o) => o > 0)
-      ? inputView
-      : crypto.getRandomValues(new Uint8Array(16));
+export function generateCertificateSerialNumber(input: string | undefined, crypto = cryptoProvider.get()): ArrayBuffer {
+  const inputView = toUint8Array(hex.decode(input || "", hexOptions));
+  const serialNumber = inputView.length && inputView.some((o) => o > 0) ? inputView : crypto.getRandomValues(new Uint8Array(16));
 
   return toPositiveIntegerOctets(serialNumber);
 }
@@ -82,11 +150,11 @@ export function generateCertificateSerialNumber(
  * @returns Hexadecimal string of the serial number, without sign padding
  */
 export function getCertificateSerialNumber(raw: BufferSource): string {
-  let serialNumber = BufferSourceConverter.toUint8Array(raw);
+  let serialNumber = toUint8Array(raw);
   if (serialNumber.length > 1 && serialNumber[0] === 0x00 && serialNumber[1] > 0x7f) {
     // Remove the leading zero that was added to make negative numbers positive
     serialNumber = serialNumber.slice(1);
   }
 
-  return Convert.ToHex(serialNumber);
+  return hex.encode(serialNumber);
 }

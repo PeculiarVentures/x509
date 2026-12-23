@@ -1,18 +1,22 @@
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
 import { container } from "tsyringe";
-import { CRLReasons, RevokedCertificate, Time } from "@peculiar/asn1-x509";
-import { isEqual } from "pvtsutils";
+import type { CRLReasons } from "@peculiar/asn1-x509";
+import { RevokedCertificate, Time } from "@peculiar/asn1-x509";
+import { equal } from "@peculiar/utils";
 import { cryptoProvider } from "./provider";
-import { AlgorithmProvider, diAlgorithmProvider } from "./algorithm";
-import { Extension } from "./extension";
+import type { AlgorithmProvider } from "./algorithm";
+import { diAlgorithmProvider } from "./algorithm";
+import type { Extension } from "./extension";
 import { Name } from "./name";
-import { HashedAlgorithm } from "./types";
-import { diAsnSignatureFormatter, IAsnSignatureFormatter } from "./asn_signature_formatter";
-import { X509CrlEntry, X509CrlReason } from "./x509_crl_entry";
+import type { HashedAlgorithm } from "./types";
+import type { IAsnSignatureFormatter } from "./asn_signature_formatter";
+import { diAsnSignatureFormatter } from "./asn_signature_formatter";
+import type { X509CrlReason } from "./x509_crl_entry";
+import { X509CrlEntry } from "./x509_crl_entry";
 import { X509Crl } from "./x509_crl";
-import { X509CertificateCreateParamsName } from "./x509_cert_generator";
-import { normalizeCertificateSerialNumber } from "./utils";
+import type { X509CertificateCreateParamsName } from "./x509_cert_generator";
+import { normalizeCertificateSerialNumber, selfProducedParseOptions } from "./utils";
 
 export interface X509CrlEntryParams {
   /**
@@ -62,7 +66,7 @@ export class X509CrlGenerator {
     const asnX509Crl = new asn1X509.CertificateList({
       tbsCertList: new asn1X509.TBSCertList({
         version: asn1X509.Version.v2,
-        issuer: AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name),
+        issuer: AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name, selfProducedParseOptions),
         thisUpdate: new Time(params.thisUpdate || new Date()),
       }),
     });
@@ -72,22 +76,16 @@ export class X509CrlGenerator {
     }
 
     if (params.extensions && params.extensions.length) {
-      asnX509Crl.tbsCertList.crlExtensions = new asn1X509.Extensions(
-        params.extensions.map((o) => AsnConvert.parse(o.rawData, asn1X509.Extension)) || [],
-      );
+      asnX509Crl.tbsCertList.crlExtensions = new asn1X509.Extensions(params.extensions.map((o) => AsnConvert.parse(o.rawData, asn1X509.Extension, selfProducedParseOptions)) || []);
     }
 
     if (params.entries && params.entries.length) {
       asnX509Crl.tbsCertList.revokedCertificates = [];
       for (const entry of params.entries) {
         const userCertificate = normalizeCertificateSerialNumber(entry.serialNumber);
-        const index = asnX509Crl.tbsCertList.revokedCertificates.findIndex((cert) =>
-          isEqual(cert.userCertificate, userCertificate),
-        );
+        const index = asnX509Crl.tbsCertList.revokedCertificates.findIndex((cert) => equal(cert.userCertificate, userCertificate));
         if (index > -1) {
-          throw new Error(
-            `Certificate serial number ${entry.serialNumber} already exists in tbsCertList`,
-          );
+          throw new Error(`Certificate serial number ${entry.serialNumber} already exists in tbsCertList`);
         }
 
         const revokedCert = new RevokedCertificate({
@@ -96,9 +94,7 @@ export class X509CrlGenerator {
         });
 
         if ("extensions" in entry && entry.extensions?.length) {
-          revokedCert.crlEntryExtensions = entry.extensions.map((o) =>
-            AsnConvert.parse(o.rawData, asn1X509.Extension),
-          );
+          revokedCert.crlEntryExtensions = entry.extensions.map((o) => AsnConvert.parse(o.rawData, asn1X509.Extension, selfProducedParseOptions));
         } else {
           revokedCert.crlEntryExtensions = [];
         }
@@ -109,11 +105,7 @@ export class X509CrlGenerator {
               new asn1X509.Extension({
                 extnID: asn1X509.id_ce_cRLReasons,
                 critical: false,
-                extnValue: new OctetString(
-                  AsnConvert.serialize(
-                    new asn1X509.CRLReason(entry.reason as unknown as CRLReasons),
-                  ),
-                ),
+                extnValue: new OctetString(AsnConvert.serialize(new asn1X509.CRLReason(entry.reason as unknown as CRLReasons))),
               }),
             );
           }
@@ -123,9 +115,7 @@ export class X509CrlGenerator {
               new asn1X509.Extension({
                 extnID: asn1X509.id_ce_invalidityDate,
                 critical: false,
-                extnValue: new OctetString(
-                  AsnConvert.serialize(new asn1X509.InvalidityDate(entry.invalidity)),
-                ),
+                extnValue: new OctetString(AsnConvert.serialize(new asn1X509.InvalidityDate(entry.invalidity))),
               }),
             );
           }
@@ -137,9 +127,7 @@ export class X509CrlGenerator {
               new asn1X509.Extension({
                 extnID: asn1X509.id_ce_certificateIssuer,
                 critical: false,
-                extnValue: new OctetString(
-                  AsnConvert.serialize(AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name)),
-                ),
+                extnValue: new OctetString(AsnConvert.serialize(AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name, selfProducedParseOptions))),
               }),
             );
           }
@@ -155,17 +143,14 @@ export class X509CrlGenerator {
       ...params.signingKey.algorithm,
     } as HashedAlgorithm;
     const algProv = container.resolve<AlgorithmProvider>(diAlgorithmProvider);
-    asnX509Crl.tbsCertList.signature = asnX509Crl.signatureAlgorithm =
-      algProv.toAsnAlgorithm(signingAlgorithm);
+    asnX509Crl.tbsCertList.signature = asnX509Crl.signatureAlgorithm = algProv.toAsnAlgorithm(signingAlgorithm);
 
     // Sign
     const tbs = AsnConvert.serialize(asnX509Crl.tbsCertList);
     const signature = await crypto.subtle.sign(signingAlgorithm, params.signingKey, tbs);
 
     // Convert WebCrypto signature to ASN.1 format
-    const signatureFormatters = container
-      .resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter)
-      .reverse();
+    const signatureFormatters = container.resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter).reverse();
     let asnSignature: ArrayBuffer | null = null;
     for (const signatureFormatter of signatureFormatters) {
       asnSignature = signatureFormatter.toAsnSignature(signingAlgorithm, signature);
@@ -179,6 +164,6 @@ export class X509CrlGenerator {
 
     asnX509Crl.signature = asnSignature;
 
-    return new X509Crl(AsnConvert.serialize(asnX509Crl));
+    return new X509Crl(AsnConvert.serialize(asnX509Crl), selfProducedParseOptions);
   }
 }

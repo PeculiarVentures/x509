@@ -1,10 +1,10 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { BufferSourceConverter } from "pvtsutils";
+import { isBufferSource } from "@peculiar/utils";
 import { Extension } from "../extension";
 import { TextObject } from "../text_converter";
 import { GeneralName } from "../general_name";
-import { ParseOptions } from "../types";
+import type { ParseOptions } from "../types";
 
 /**
  * Represents the CRL Distribution Points extension
@@ -33,7 +33,7 @@ export class CRLDistributionPointsExtension extends Extension {
    */
   public constructor(urls: string[], critical?: boolean);
   public constructor(...args: any[]) {
-    if (BufferSourceConverter.isBufferSource(args[0])) {
+    if (isBufferSource(args[0])) {
       super(args[0] as BufferSource, args[1] as ParseOptions | undefined);
     } else if (Array.isArray(args[0]) && typeof args[0][0] === "string") {
       const urls = args[0] as string[];
@@ -54,14 +54,10 @@ export class CRLDistributionPointsExtension extends Extension {
     this.distributionPoints ??= [];
   }
 
-  protected onInit(asn: asn1X509.Extension) {
+  protected override onInit(asn: asn1X509.Extension) {
     super.onInit(asn);
 
-    const crlExt = AsnConvert.parse(
-      asn.extnValue,
-      asn1X509.CRLDistributionPoints,
-      this.parseOptions,
-    );
+    const crlExt = AsnConvert.parse(asn.extnValue, asn1X509.CRLDistributionPoints, this.parseOptions);
     this.distributionPoints = crlExt;
   }
 
@@ -71,9 +67,7 @@ export class CRLDistributionPointsExtension extends Extension {
     obj["Distribution Point"] = this.distributionPoints.map((dp) => {
       const dpObj = new TextObject("");
       if (dp.distributionPoint?.fullName) {
-        dpObj[""] = dp.distributionPoint.fullName
-          .map((name) => new GeneralName(name).toString())
-          .join(", ");
+        dpObj[""] = dp.distributionPoint.fullName.map((name) => new GeneralName(name).toString()).join(", ");
       }
       if (dp.reasons) {
         dpObj["Reasons"] = dp.reasons.toString();

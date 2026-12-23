@@ -1,0 +1,13 @@
+---
+title: "PKCS#7 files and PEM bundles"
+sidebar:
+  order: 3
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+`X509Certificates` is an array of certificates that reads and writes certs-only PKCS#7 (`.p7b`) files. For a PEM bundle, decode each PEM block with `PemConverter`.
+
+<RunnableExample file="chains/pkcs7" />
+
+**API:** [`X509Certificates`](/x509/docs/api/classes/x509certificates/), [`PemConverter`](/x509/docs/api/classes/pemconverter/)

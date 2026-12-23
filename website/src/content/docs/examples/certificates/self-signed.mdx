@@ -1,0 +1,13 @@
+---
+title: "Create a self-signed certificate"
+sidebar:
+  order: 2
+---
+
+import RunnableExample from "~/components/RunnableExample.astro";
+
+Generate a key pair with WebCrypto and create a self-signed CA certificate. The same `signingAlgorithm` works for RSA (`RSASSA-PKCS1-v1_5`, `RSA-PSS`), ECDSA and Ed25519 keys; set the hash in it, as here.
+
+<RunnableExample file="certificates/self-signed" />
+
+**API:** [`X509CertificateGenerator`](/x509/docs/api/classes/x509certificategenerator/), [`BasicConstraintsExtension`](/x509/docs/api/classes/basicconstraintsextension/), [`KeyUsagesExtension`](/x509/docs/api/classes/keyusagesextension/), [`PemConverter`](/x509/docs/api/classes/pemconverter/)

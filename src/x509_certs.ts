@@ -1,12 +1,15 @@
 import * as asn1Cms from "@peculiar/asn1-cms";
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
 import { Certificate } from "@peculiar/asn1-x509";
-import { Convert } from "pvtsutils";
+import { base64, base64url, hex } from "@peculiar/utils";
 import { PemConverter } from "./pem_converter";
-import { AsnEncodedType, AsnExportType, PemData } from "./pem_data";
-import { OidSerializer, TextConverter, TextObject, TextObjectConvertible } from "./text_converter";
+import type { AsnEncodedType, AsnExportType } from "./pem_data";
+import { PemData } from "./pem_data";
+import type { TextObjectConvertible } from "./text_converter";
+import { OidSerializer, TextConverter, TextObject } from "./text_converter";
 import { X509Certificate } from "./x509_cert";
-import { ParseOptions } from "./types";
+import type { ParseOptions } from "./types";
+import { assertSingleAsnElement } from "./utils";
 
 export type X509CertificatesExportType = AsnExportType | "pem-chain";
 
@@ -39,10 +42,7 @@ export class X509Certificates extends Array<X509Certificate> implements TextObje
    * @param certs List of x509 certificates
    */
   public constructor(certs: X509Certificate[]);
-  public constructor(
-    param?: AsnEncodedType | X509Certificate | X509Certificate[],
-    options?: ParseOptions,
-  ) {
+  public constructor(param?: AsnEncodedType | X509Certificate | X509Certificate[], options?: ParseOptions) {
     super();
 
     if (PemData.isAsnEncoded(param)) {
@@ -109,6 +109,7 @@ export class X509Certificates extends Array<X509Certificate> implements TextObje
   public import(data: AsnEncodedType, options?: ParseOptions) {
     const raw = PemData.toArrayBuffer(data);
     const cms = AsnConvert.parse(raw, asn1Cms.ContentInfo, options);
+    assertSingleAsnElement(raw);
     if (cms.contentType !== asn1Cms.id_signedData) {
       throw new TypeError("Cannot parse CMS package. Incoming data is not a SignedData object.");
     }
@@ -139,7 +140,7 @@ export class X509Certificates extends Array<X509Certificate> implements TextObje
     }
   }
 
-  public toString(format: X509CertificatesExportType = "pem") {
+  public override toString(format: X509CertificatesExportType = "pem") {
     const raw = this.export("raw");
     switch (format) {
       case "pem":
@@ -149,11 +150,11 @@ export class X509Certificates extends Array<X509Certificate> implements TextObje
       case "asn":
         return AsnConvert.toString(raw, this.#options);
       case "hex":
-        return Convert.ToHex(raw);
+        return hex.encode(raw);
       case "base64":
-        return Convert.ToBase64(raw);
+        return base64.encode(raw);
       case "base64url":
-        return Convert.ToBase64Url(raw);
+        return base64url.encode(raw);
       case "text":
         return TextConverter.serialize(this.toTextObject());
       default:

@@ -1,16 +1,20 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
-import { CertificateList, Version, AlgorithmIdentifier } from "@peculiar/asn1-x509";
-import { BufferSourceConverter } from "pvtsutils";
+import type { Version, AlgorithmIdentifier } from "@peculiar/asn1-x509";
+import { CertificateList } from "@peculiar/asn1-x509";
+import { equal } from "@peculiar/utils";
 import { container } from "tsyringe";
-import { HashedAlgorithm, ParseOptions } from "./types";
+import type { HashedAlgorithm, ParseOptions } from "./types";
 import { cryptoProvider } from "./provider";
 import { Name } from "./name";
-import { Extension } from "./extension";
+import type { Extension } from "./extension";
 import { ExtensionFactory } from "./extensions/extension_factory";
 import { PublicKey } from "./public_key";
-import { AlgorithmProvider, diAlgorithmProvider } from "./algorithm";
-import { AsnEncodedType, PemData } from "./pem_data";
-import { diAsnSignatureFormatter, IAsnSignatureFormatter } from "./asn_signature_formatter";
+import type { AlgorithmProvider } from "./algorithm";
+import { diAlgorithmProvider } from "./algorithm";
+import type { AsnEncodedType } from "./pem_data";
+import { PemData } from "./pem_data";
+import type { IAsnSignatureFormatter } from "./asn_signature_formatter";
+import { diAsnSignatureFormatter } from "./asn_signature_formatter";
 import { X509Certificate } from "./x509_cert";
 import { X509CrlEntry } from "./x509_crl_entry";
 import { PemConverter } from "./pem_converter";
@@ -74,9 +78,7 @@ export class X509Crl extends PemData<CertificateList> {
   public get signatureAlgorithm(): HashedAlgorithm {
     if (!this.#signatureAlgorithm) {
       const algProv = container.resolve<AlgorithmProvider>(diAlgorithmProvider);
-      this.#signatureAlgorithm = algProv.toWebAlgorithm(
-        this.asn.signatureAlgorithm,
-      ) as HashedAlgorithm;
+      this.#signatureAlgorithm = algProv.toWebAlgorithm(this.asn.signatureAlgorithm) as HashedAlgorithm;
     }
 
     return this.#signatureAlgorithm;
@@ -142,10 +144,7 @@ export class X509Crl extends PemData<CertificateList> {
    */
   public get entries(): readonly X509CrlEntry[] {
     if (!this.#entries) {
-      this.#entries =
-        this.asn.tbsCertList.revokedCertificates?.map(
-          (o) => new X509CrlEntry(o, this.parseOptions),
-        ) || [];
+      this.#entries = this.asn.tbsCertList.revokedCertificates?.map((o) => new X509CrlEntry(o, this.parseOptions)) || [];
     }
 
     return this.#entries;
@@ -158,9 +157,7 @@ export class X509Crl extends PemData<CertificateList> {
     if (!this.#extensions) {
       this.#extensions = [];
       if (this.asn.tbsCertList.crlExtensions) {
-        this.#extensions = this.asn.tbsCertList.crlExtensions.map((o) =>
-          ExtensionFactory.create(AsnConvert.serialize(o), this.parseOptions),
-        );
+        this.#extensions = this.asn.tbsCertList.crlExtensions.map((o) => ExtensionFactory.create(AsnConvert.serialize(o), this.parseOptions));
       }
     }
 
@@ -225,9 +222,7 @@ export class X509Crl extends PemData<CertificateList> {
    * @returns Extension or null
    */
   public getExtension<T extends Extension>(type: new (raw: BufferSource) => T): T | null;
-  public getExtension<T extends Extension>(
-    type: (new (raw: BufferSource) => T) | string,
-  ): T | null {
+  public getExtension<T extends Extension>(type: (new (raw: BufferSource) => T) | string): T | null {
     for (const ext of this.extensions) {
       if (typeof type === "string") {
         if (ext.type === type) {
@@ -274,9 +269,7 @@ export class X509Crl extends PemData<CertificateList> {
    */
   public async verify(params: X509CrlVerifyParams, crypto = cryptoProvider.get()) {
     if (!this.certListSignatureAlgorithm.isEqual(this.tbsCertListSignatureAlgorithm)) {
-      throw new Error(
-        "algorithm identifier in the sequence tbsCertList and CertificateList mismatch",
-      );
+      throw new Error("algorithm identifier in the sequence tbsCertList and CertificateList mismatch");
     }
 
     let keyAlgorithm: Algorithm;
@@ -319,9 +312,7 @@ export class X509Crl extends PemData<CertificateList> {
     }
 
     // Convert ASN.1 signature to WebCrypto format
-    const signatureFormatters = container
-      .resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter)
-      .reverse();
+    const signatureFormatters = container.resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter).reverse();
     let signature: ArrayBuffer | null = null;
     for (const signatureFormatter of signatureFormatters) {
       signature = signatureFormatter.toWebSignature(keyAlgorithm, this.signature);
@@ -346,10 +337,7 @@ export class X509Crl extends PemData<CertificateList> {
    * @param algorithm Hash algorithm
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public async getThumbprint(
-    algorithm: globalThis.AlgorithmIdentifier,
-    crypto?: Crypto,
-  ): Promise<ArrayBuffer>;
+  public async getThumbprint(algorithm: globalThis.AlgorithmIdentifier, crypto?: Crypto): Promise<ArrayBuffer>;
   public async getThumbprint(arg1?: Crypto | globalThis.AlgorithmIdentifier, arg2?: Crypto) {
     let crypto: Crypto | undefined;
     let algorithm: globalThis.AlgorithmIdentifier = "SHA-1";
@@ -373,11 +361,10 @@ export class X509Crl extends PemData<CertificateList> {
    * @param certOrSerialNumber certificate | serialNumber
    */
   public findRevoked(certOrSerialNumber: X509Certificate | string): X509CrlEntry | null {
-    const serialNumber =
-      typeof certOrSerialNumber === "string" ? certOrSerialNumber : certOrSerialNumber.serialNumber;
+    const serialNumber = typeof certOrSerialNumber === "string" ? certOrSerialNumber : certOrSerialNumber.serialNumber;
     const serialBuffer = normalizeCertificateSerialNumber(serialNumber);
     for (const revoked of this.asn.tbsCertList.revokedCertificates || []) {
-      if (BufferSourceConverter.isEqual(revoked.userCertificate, serialBuffer)) {
+      if (equal(revoked.userCertificate, serialBuffer)) {
         return new X509CrlEntry(AsnConvert.serialize(revoked), this.parseOptions);
       }
     }

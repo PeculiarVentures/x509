@@ -1,0 +1,30 @@
+@import url("https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap");
+
+/* Accent from the logo's teal. */
+:root {
+  --sl-font: "Manrope", Arial, sans-serif;
+  --sl-color-accent-low: #003a3f;
+  --sl-color-accent: #0abccc;
+  --sl-color-accent-high: #a6eff5;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #c6f1f5;
+  --sl-color-accent: #087884;
+  --sl-color-accent-high: #04434a;
+}
+
+/* The header separator sits between the social icons and the theme picker, which is removed. */
+.social-icons::after {
+  display: none;
+}
+
+/* Social icons (header, mobile menu, footer); Starlight renders them at 1em. */
+a[rel="me"] svg {
+  font-size: 1.5rem;
+}
+
+/* Header logo; Starlight makes it as tall as the header allows (40px). */
+.site-title img {
+  height: 1.75rem;
+}

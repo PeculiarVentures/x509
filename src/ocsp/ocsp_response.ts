@@ -1,27 +1,22 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { SubjectPublicKeyInfo } from "@peculiar/asn1-x509";
-import { BufferSourceConverter, isEqual } from "pvtsutils";
+import { equal, isBufferSource } from "@peculiar/utils";
 import { container } from "tsyringe";
 import { AsnData } from "../asn_data";
 import { AlgorithmProvider, diAlgorithmProvider } from "../algorithm";
-import { diAsnSignatureFormatter, IAsnSignatureFormatter } from "../asn_signature_formatter";
+import type { IAsnSignatureFormatter } from "../asn_signature_formatter";
+import { diAsnSignatureFormatter } from "../asn_signature_formatter";
 import { Extension } from "../extension";
 import { ExtendedKeyUsage, ExtendedKeyUsageExtension } from "../extensions/extended_key_usage";
 import { Name } from "../name";
-import { AsnEncodedType, PemData } from "../pem_data";
+import type { AsnEncodedType } from "../pem_data";
+import { PemData } from "../pem_data";
 import { PemConverter } from "../pem_converter";
 import { cryptoProvider } from "../provider";
 import { PublicKey } from "../public_key";
-import { HashedAlgorithm, ParseOptions } from "../types";
+import type { HashedAlgorithm, ParseOptions } from "../types";
 import { X509Certificate } from "../x509_cert";
-import {
-  BasicOCSPResponse,
-  id_pkix_ocsp_basic,
-  id_pkix_ocsp_nonce,
-  OCSPResponse,
-  OCSPResponseStatus,
-  SingleResponse,
-} from "@peculiar/asn1-ocsp";
+import { BasicOCSPResponse, id_pkix_ocsp_basic, id_pkix_ocsp_nonce, OCSPResponse, OCSPResponseStatus, SingleResponse } from "@peculiar/asn1-ocsp";
 import { OcspResponseStatusError, OcspVerifyError } from "./errors";
 import { getOcspNonce } from "./nonce";
 import { OcspCertId } from "./ocsp_cert_id";
@@ -142,9 +137,7 @@ export class OcspSingleResponse extends AsnData<SingleResponse> {
     if (!this.#extensions) {
       this.#extensions = [];
       if (this.asn.singleExtensions) {
-        this.#extensions = this.asn.singleExtensions.map(
-          (o) => new Extension(AsnConvert.serialize(o), this.parseOptions),
-        );
+        this.#extensions = this.asn.singleExtensions.map((o) => new Extension(AsnConvert.serialize(o), this.parseOptions));
       }
     }
 
@@ -164,9 +157,7 @@ export class OcspSingleResponse extends AsnData<SingleResponse> {
    */
   public constructor(raw: BufferSource, options?: ParseOptions);
   public constructor(param: BufferSource | SingleResponse, options?: ParseOptions) {
-    const args = BufferSourceConverter.isBufferSource(param)
-      ? [param, SingleResponse, options]
-      : [param, options];
+    const args = isBufferSource(param) ? [param, SingleResponse, options] : [param, options];
     super(args[0] as any, args[1] as any, args[2] as any);
   }
 
@@ -175,9 +166,7 @@ export class OcspSingleResponse extends AsnData<SingleResponse> {
   }
 }
 
-export type OcspResponderId =
-  | { type: "byName"; value: Name }
-  | { type: "byKey"; value: ArrayBuffer };
+export type OcspResponderId = { type: "byName"; value: Name } | { type: "byKey"; value: ArrayBuffer };
 
 /**
  * Representation of BasicOCSPResponse
@@ -224,9 +213,7 @@ export class BasicOcspResponse extends AsnData<BasicOCSPResponse> {
    */
   public get responses(): OcspSingleResponse[] {
     if (!this.#responses) {
-      this.#responses = this.asn.tbsResponseData.responses.map(
-        (o) => new OcspSingleResponse(o, this.parseOptions),
-      );
+      this.#responses = this.asn.tbsResponseData.responses.map((o) => new OcspSingleResponse(o, this.parseOptions));
     }
 
     return this.#responses;
@@ -253,9 +240,7 @@ export class BasicOcspResponse extends AsnData<BasicOCSPResponse> {
     if (!this.#extensions) {
       this.#extensions = [];
       if (this.asn.tbsResponseData.responseExtensions) {
-        this.#extensions = this.asn.tbsResponseData.responseExtensions.map(
-          (o) => new Extension(AsnConvert.serialize(o), this.parseOptions),
-        );
+        this.#extensions = this.asn.tbsResponseData.responseExtensions.map((o) => new Extension(AsnConvert.serialize(o), this.parseOptions));
       }
     }
 
@@ -280,9 +265,7 @@ export class BasicOcspResponse extends AsnData<BasicOCSPResponse> {
   public get signatureAlgorithm(): HashedAlgorithm {
     if (!this.#signatureAlgorithm) {
       const algProv = container.resolve<AlgorithmProvider>(diAlgorithmProvider);
-      this.#signatureAlgorithm = algProv.toWebAlgorithm(
-        this.asn.signatureAlgorithm,
-      ) as HashedAlgorithm;
+      this.#signatureAlgorithm = algProv.toWebAlgorithm(this.asn.signatureAlgorithm) as HashedAlgorithm;
     }
 
     return this.#signatureAlgorithm;
@@ -319,9 +302,7 @@ export class BasicOcspResponse extends AsnData<BasicOCSPResponse> {
    */
   public constructor(raw: BufferSource, options?: ParseOptions);
   public constructor(param: BufferSource | BasicOCSPResponse, options?: ParseOptions) {
-    const args = BufferSourceConverter.isBufferSource(param)
-      ? [param, BasicOCSPResponse, options]
-      : [param, options];
+    const args = isBufferSource(param) ? [param, BasicOCSPResponse, options] : [param, options];
     super(args[0] as any, args[1] as any, args[2] as any);
   }
 
@@ -334,10 +315,7 @@ export class BasicOcspResponse extends AsnData<BasicOCSPResponse> {
    * @param publicKey Public key for verification
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public async verifySignature(
-    publicKey: X509Certificate | PublicKey | CryptoKey,
-    crypto = cryptoProvider.get(),
-  ): Promise<boolean> {
+  public async verifySignature(publicKey: X509Certificate | PublicKey | CryptoKey, crypto = cryptoProvider.get()): Promise<boolean> {
     let keyAlgorithm: Algorithm;
     let key: CryptoKey;
     try {
@@ -364,9 +342,7 @@ export class BasicOcspResponse extends AsnData<BasicOCSPResponse> {
       return false;
     }
 
-    const signatureFormatters = container
-      .resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter)
-      .reverse();
+    const signatureFormatters = container.resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter).reverse();
     let signature: ArrayBuffer | null = null;
     for (const formatter of signatureFormatters) {
       signature = formatter.toWebSignature(keyAlgorithm, this.signature);
@@ -464,10 +440,7 @@ export class OcspResponse extends PemData<OCSPResponse> {
    * @param params Verification parameters
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public async verify(
-    params: OcspResponseVerifyParams,
-    crypto = cryptoProvider.get(),
-  ): Promise<OcspSingleResult[]> {
+  public async verify(params: OcspResponseVerifyParams, crypto = cryptoProvider.get()): Promise<OcspSingleResult[]> {
     if (this.status !== OCSPResponseStatus.successful) {
       throw new OcspResponseStatusError(this.status);
     }
@@ -519,26 +492,17 @@ export class OcspResponse extends PemData<OCSPResponse> {
         throw new OcspVerifyError("responder", "Cannot find responder certificate");
       }
       if (responderCert.issuer !== issuer.subject) {
-        throw new OcspVerifyError(
-          "authorization",
-          "Responder certificate is not issued by the issuer",
-        );
+        throw new OcspVerifyError("authorization", "Responder certificate is not issued by the issuer");
       }
       const certOk = await responderCert.verify({ publicKey: issuer, date }, crypto);
       if (!certOk) {
-        throw new OcspVerifyError(
-          "authorization",
-          "Responder certificate signature or validity check failed",
-        );
+        throw new OcspVerifyError("authorization", "Responder certificate signature or validity check failed");
       }
       // A delegated responder must be explicitly authorized for OCSP signing.
       // Unlike a direct (issuer-signed) response, an absent EKU is not enough.
       const eku = responderCert.getExtension(ExtendedKeyUsageExtension);
       if (!eku || !eku.usages.includes(ExtendedKeyUsage.ocspSigning)) {
-        throw new OcspVerifyError(
-          "authorization",
-          "Responder certificate is not authorized for OCSP signing",
-        );
+        throw new OcspVerifyError("authorization", "Responder certificate is not authorized for OCSP signing");
       }
     }
 
@@ -550,7 +514,7 @@ export class OcspResponse extends PemData<OCSPResponse> {
     if (params.request?.nonce) {
       const reqNonce = params.request.nonce;
       const respNonce = basic.nonce;
-      if (!respNonce || !isEqual(reqNonce, respNonce)) {
+      if (!respNonce || !equal(reqNonce, respNonce)) {
         throw new OcspVerifyError("nonce", "OCSP response nonce does not match request nonce");
       }
       nonceMatched = true;
@@ -564,10 +528,7 @@ export class OcspResponse extends PemData<OCSPResponse> {
       for (const reqCertId of params.request.requests) {
         const found = basic.responses.some((single) => single.certId.equal(reqCertId));
         if (!found) {
-          throw new OcspVerifyError(
-            "certId",
-            `OCSP response is missing answer for requested CertID with serial number ${reqCertId.serialNumber}`,
-          );
+          throw new OcspVerifyError("certId", `OCSP response is missing answer for requested CertID with serial number ${reqCertId.serialNumber}`);
         }
       }
     }
@@ -613,41 +574,33 @@ async function getIssuerKeyHash(issuer: X509Certificate, crypto: Crypto): Promis
   return crypto.subtle.digest("SHA-1", spki.subjectPublicKey);
 }
 
-async function isDirectResponder(
-  responderId: OcspResponderId,
-  issuer: X509Certificate,
-  crypto: Crypto,
-): Promise<boolean> {
+async function isDirectResponder(responderId: OcspResponderId, issuer: X509Certificate, crypto: Crypto): Promise<boolean> {
   if (responderId.type === "byName") {
     const responderNameDer = responderId.value.toArrayBuffer();
     const issuerNameDer = issuer.subjectName.toArrayBuffer();
 
-    return isEqual(responderNameDer, issuerNameDer);
+    return equal(responderNameDer, issuerNameDer);
   }
   if (responderId.type === "byKey") {
     const ski = await getIssuerKeyHash(issuer, crypto);
 
-    return isEqual(responderId.value, ski);
+    return equal(responderId.value, ski);
   }
 
   return false;
 }
 
-async function matchesResponderId(
-  cert: X509Certificate,
-  responderId: OcspResponderId,
-  crypto: Crypto,
-): Promise<boolean> {
+async function matchesResponderId(cert: X509Certificate, responderId: OcspResponderId, crypto: Crypto): Promise<boolean> {
   if (responderId.type === "byName") {
     const responderNameDer = responderId.value.toArrayBuffer();
     const certNameDer = cert.subjectName.toArrayBuffer();
 
-    return isEqual(responderNameDer, certNameDer);
+    return equal(responderNameDer, certNameDer);
   }
   if (responderId.type === "byKey") {
     const ski = await getIssuerKeyHash(cert, crypto);
 
-    return isEqual(responderId.value, ski);
+    return equal(responderId.value, ski);
   }
 
   return false;
@@ -661,19 +614,12 @@ async function matchesResponderId(
 function assertNoUnknownCriticalExtensions(extensions: Extension[], where: string): void {
   for (const ext of extensions) {
     if (ext.critical && ext.type !== id_pkix_ocsp_nonce) {
-      throw new OcspVerifyError(
-        "responder",
-        `OCSP response contains unsupported critical extension ${ext.type} in ${where}`,
-      );
+      throw new OcspVerifyError("responder", `OCSP response contains unsupported critical extension ${ext.type} in ${where}`);
     }
   }
 }
 
-async function findResponderCert(
-  basic: BasicOcspResponse,
-  responderId: OcspResponderId,
-  crypto: Crypto,
-): Promise<X509Certificate | undefined> {
+async function findResponderCert(basic: BasicOcspResponse, responderId: OcspResponderId, crypto: Crypto): Promise<X509Certificate | undefined> {
   for (const cert of basic.certs) {
     if (await matchesResponderId(cert, responderId, crypto)) {
       return cert;
@@ -683,11 +629,7 @@ async function findResponderCert(
   return undefined;
 }
 
-async function assertCertId(
-  certId: OcspCertId,
-  issuer: X509Certificate,
-  crypto: Crypto,
-): Promise<void> {
+async function assertCertId(certId: OcspCertId, issuer: X509Certificate, crypto: Crypto): Promise<void> {
   const hashName = "name" in certId.hashAlgorithm ? (certId.hashAlgorithm as Algorithm).name : "";
   if (!hashName) {
     throw new OcspVerifyError("certId", "Unsupported CertID hash algorithm");
@@ -711,10 +653,7 @@ async function assertCertId(
     throw new OcspVerifyError("certId", "Unsupported CertID hash algorithm");
   }
 
-  if (
-    !isEqual(expectedNameHash, certId.issuerNameHash) ||
-    !isEqual(expectedKeyHash, certId.issuerKeyHash)
-  ) {
+  if (!equal(expectedNameHash, certId.issuerNameHash) || !equal(expectedKeyHash, certId.issuerKeyHash)) {
     throw new OcspVerifyError("certId", "OCSP single CertID does not match issuer");
   }
 }

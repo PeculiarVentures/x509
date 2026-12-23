@@ -1,7 +1,15 @@
+# Dependencies
+/node_modules
+
 # Production
-/build
+/dist
 
 # Generated files
-.docusaurus
-.cache-loader
-/docs/api/
+.astro
+/src/content/docs/docs/api/
+
+# Misc
+.DS_Store
+.env*.local
+
+npm-debug.log*

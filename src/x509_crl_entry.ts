@@ -1,18 +1,11 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
-import {
-  CRLReason,
-  id_ce_cRLReasons,
-  id_ce_invalidityDate,
-  InvalidityDate,
-  RevokedCertificate,
-  Time,
-} from "@peculiar/asn1-x509";
-import { BufferSourceConverter } from "pvtsutils";
-import { Extension } from "./extension";
+import { CRLReason, id_ce_cRLReasons, id_ce_invalidityDate, InvalidityDate, RevokedCertificate, Time } from "@peculiar/asn1-x509";
+import { isBufferSource, toArrayBuffer } from "@peculiar/utils";
+import type { Extension } from "./extension";
 import { ExtensionFactory } from "./extensions/extension_factory";
 import { AsnData } from "./asn_data";
 import { getCertificateSerialNumber, normalizeCertificateSerialNumber } from "./utils";
-import { ParseOptions } from "./types";
+import type { ParseOptions } from "./types";
 
 /**
  * Reason Code
@@ -123,17 +116,12 @@ export class X509CrlEntry extends AsnData<RevokedCertificate> {
           switch (extension.type) {
             case id_ce_cRLReasons:
               if (this.#reason === undefined) {
-                this.#reason = AsnConvert.parse(extension.value, CRLReason, this.parseOptions)
-                  .reason as unknown as X509CrlReason;
+                this.#reason = AsnConvert.parse(extension.value, CRLReason, this.parseOptions).reason as unknown as X509CrlReason;
               }
               break;
             case id_ce_invalidityDate:
               if (this.#invalidity === undefined) {
-                this.#invalidity = AsnConvert.parse(
-                  extension.value,
-                  InvalidityDate,
-                  this.parseOptions,
-                ).value;
+                this.#invalidity = AsnConvert.parse(extension.value, InvalidityDate, this.parseOptions).value;
               }
               break;
           }
@@ -168,8 +156,8 @@ export class X509CrlEntry extends AsnData<RevokedCertificate> {
   public constructor(...args: any[]) {
     let raw: ArrayBuffer | RevokedCertificate | undefined;
     let options: ParseOptions | undefined;
-    if (BufferSourceConverter.isBufferSource(args[0])) {
-      raw = BufferSourceConverter.toArrayBuffer(args[0]);
+    if (isBufferSource(args[0])) {
+      raw = toArrayBuffer(args[0]);
       options = args[1];
     } else if (typeof args[0] === "string") {
       raw = AsnConvert.serialize(
@@ -188,8 +176,7 @@ export class X509CrlEntry extends AsnData<RevokedCertificate> {
       throw new TypeError("Cannot create X509CrlEntry instance. Wrong constructor arguments.");
     }
 
-    const superArgs =
-      raw instanceof RevokedCertificate ? [raw, options] : [raw, RevokedCertificate, options];
+    const superArgs = raw instanceof RevokedCertificate ? [raw, options] : [raw, RevokedCertificate, options];
     super(superArgs[0] as any, superArgs[1] as any, superArgs[2] as any);
   }
 

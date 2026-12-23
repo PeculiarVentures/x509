@@ -1,0 +1,39 @@
+---
+title: "@peculiar/x509 — X.509 certificates for JavaScript"
+template: splash
+hero:
+  title: X.509 certificates for JavaScript
+  tagline: Create, parse, and verify X.509 certificates, certificate requests, and CRLs in browsers and Node.js. @peculiar/x509 is written in TypeScript, signs and verifies with WebCrypto, and is built on <a href="https://github.com/PeculiarVentures/asn1-schema">@peculiar/asn1-schema</a>.
+  actions:
+    - text: Get started
+      link: /x509/docs/installation/
+      icon: right-arrow
+    - text: Examples
+      link: /x509/examples/
+      variant: minimal
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+## Features
+
+<CardGrid>
+  <Card title="Read certificates">
+    Parse PEM, Base64, hex, or DER certificates and read the subject, issuer, validity, public key, and typed extensions, or print them all as text.
+  </Card>
+  <Card title="Create and issue certificates">
+    Create self-signed CA certificates or issue certificates from a CA, with Basic Constraints, Key Usage, Subject Alternative Name, and other extensions.
+  </Card>
+  <Card title="Certificate requests">
+    Generate PKCS#10 certificate signing requests, and verify and issue certificates from requests you receive.
+  </Card>
+  <Card title="Revocation lists">
+    Create and parse CRLs with revocation reasons, verify their signatures, and check whether a certificate is revoked.
+  </Card>
+  <Card title="Chains and bundles">
+    Build a chain from a certificate up to its root, and read and write PKCS#7 files and PEM bundles.
+  </Card>
+  <Card title="WebCrypto algorithms">
+    RSA (PKCS#1 v1.5 and PSS), ECDSA, Ed25519, Ed448, ML-DSA, and SLH-DSA, with the platform's WebCrypto or any compatible implementation as the provider.
+  </Card>
+</CardGrid>

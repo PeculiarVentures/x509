@@ -1,16 +1,21 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { BufferSource, BufferSourceConverter } from "pvtsutils";
+import { isBufferSource } from "@peculiar/utils";
+import type { BufferSource } from "@peculiar/utils";
 import { container } from "tsyringe";
 import { cryptoProvider } from "./provider";
-import { AlgorithmProvider, diAlgorithmProvider } from "./algorithm";
-import { Extension } from "./extension";
-import { JsonName, Name } from "./name";
-import { HashedAlgorithm } from "./types";
+import type { AlgorithmProvider } from "./algorithm";
+import { diAlgorithmProvider } from "./algorithm";
+import type { Extension } from "./extension";
+import type { JsonName } from "./name";
+import { Name } from "./name";
+import type { HashedAlgorithm, ParseOptions } from "./types";
 import { X509Certificate } from "./x509_cert";
-import { diAsnSignatureFormatter, IAsnSignatureFormatter } from "./asn_signature_formatter";
-import { PublicKey, PublicKeyType } from "./public_key";
-import { generateCertificateSerialNumber } from "./utils";
+import type { IAsnSignatureFormatter } from "./asn_signature_formatter";
+import { diAsnSignatureFormatter } from "./asn_signature_formatter";
+import type { PublicKeyType } from "./public_key";
+import { PublicKey } from "./public_key";
+import { generateCertificateSerialNumber, selfProducedParseOptions } from "./utils";
 
 export type X509CertificateCreateParamsName = string | JsonName | Name;
 
@@ -71,9 +76,7 @@ export interface X509CertificateCreateWithSignatureParams extends X509Certificat
   publicKey: PublicKeyType;
 }
 
-export type X509CertificateCreateParams =
-  | X509CertificateCreateWithKeyParams
-  | X509CertificateCreateWithSignatureParams;
+export type X509CertificateCreateParams = X509CertificateCreateWithKeyParams | X509CertificateCreateWithSignatureParams;
 
 /**
  * Parameters for self-signed X509 Certificate generation
@@ -92,10 +95,7 @@ export class X509CertificateGenerator {
    * @param params Parameters
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public static async createSelfSigned(
-    params: X509CertificateCreateSelfSignedParams,
-    crypto = cryptoProvider.get(),
-  ) {
+  public static async createSelfSigned(params: X509CertificateCreateSelfSignedParams, crypto = cryptoProvider.get()) {
     if (!params.keys.privateKey) {
       throw new Error("Bad field 'keys' in 'params' argument. 'privateKey' is empty");
     }
@@ -126,12 +126,18 @@ export class X509CertificateGenerator {
    */
   public static async create(params: X509CertificateCreateParams, crypto = cryptoProvider.get()) {
     let spki: BufferSource;
+    // A raw SPKI is the only DER here the caller did not get from this library, so it
+    // keeps the asn1js defaults. They are never in the way (a real SubjectPublicKeyInfo
+    // is 7-16 nodes against a 10000 default); to move them, parse it with
+    // `new PublicKey(raw, options)` and pass that instead.
+    let spkiOptions: ParseOptions | undefined = selfProducedParseOptions;
     if (params.publicKey instanceof PublicKey) {
       spki = params.publicKey.rawData;
     } else if ("publicKey" in params.publicKey) {
       spki = params.publicKey.publicKey.rawData;
-    } else if (BufferSourceConverter.isBufferSource(params.publicKey)) {
+    } else if (isBufferSource(params.publicKey)) {
       spki = params.publicKey;
+      spkiOptions = undefined;
     } else {
       spki = await crypto.subtle.exportKey("spki", params.publicKey);
     }
@@ -148,19 +154,17 @@ export class X509CertificateGenerator {
           notBefore,
           notAfter,
         }),
-        extensions: new asn1X509.Extensions(
-          params.extensions?.map((o) => AsnConvert.parse(o.rawData, asn1X509.Extension)) || [],
-        ),
-        subjectPublicKeyInfo: AsnConvert.parse(spki, asn1X509.SubjectPublicKeyInfo),
+        extensions: new asn1X509.Extensions(params.extensions?.map((o) => AsnConvert.parse(o.rawData, asn1X509.Extension, selfProducedParseOptions)) || []),
+        subjectPublicKeyInfo: AsnConvert.parse(spki, asn1X509.SubjectPublicKeyInfo, spkiOptions),
       }),
     });
     if (params.subject) {
       const name = params.subject instanceof Name ? params.subject : new Name(params.subject);
-      asnX509.tbsCertificate.subject = AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name);
+      asnX509.tbsCertificate.subject = AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name, selfProducedParseOptions);
     }
     if (params.issuer) {
       const name = params.issuer instanceof Name ? params.issuer : new Name(params.issuer);
-      asnX509.tbsCertificate.issuer = AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name);
+      asnX509.tbsCertificate.issuer = AsnConvert.parse(name.toArrayBuffer(), asn1X509.Name, selfProducedParseOptions);
     }
 
     // Set signing algorithm
@@ -178,8 +182,7 @@ export class X509CertificateGenerator {
           } as HashedAlgorithm);
 
     const algProv = container.resolve<AlgorithmProvider>(diAlgorithmProvider);
-    asnX509.tbsCertificate.signature = asnX509.signatureAlgorithm =
-      algProv.toAsnAlgorithm(signatureAlgorithm);
+    asnX509.tbsCertificate.signature = asnX509.signatureAlgorithm = algProv.toAsnAlgorithm(signatureAlgorithm);
 
     // Sign
     const tbs = AsnConvert.serialize(asnX509.tbsCertificate);
@@ -191,15 +194,10 @@ export class X509CertificateGenerator {
           params.signature;
 
     // Convert WebCrypto signature to ASN.1 format
-    const signatureFormatters = container
-      .resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter)
-      .reverse();
+    const signatureFormatters = container.resolveAll<IAsnSignatureFormatter>(diAsnSignatureFormatter).reverse();
     let asnSignature: ArrayBuffer | null = null;
     for (const signatureFormatter of signatureFormatters) {
-      asnSignature = signatureFormatter.toAsnSignature(
-        signatureAlgorithm,
-        signatureValue as ArrayBuffer,
-      );
+      asnSignature = signatureFormatter.toAsnSignature(signatureAlgorithm, signatureValue as ArrayBuffer);
       if (asnSignature) {
         break;
       }
@@ -210,6 +208,6 @@ export class X509CertificateGenerator {
 
     asnX509.signatureValue = asnSignature;
 
-    return new X509Certificate(AsnConvert.serialize(asnX509));
+    return new X509Certificate(AsnConvert.serialize(asnX509), selfProducedParseOptions);
   }
 }

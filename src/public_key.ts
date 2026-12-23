@@ -2,14 +2,17 @@ import { id_ecPublicKey } from "@peculiar/asn1-ecc";
 import { id_rsaEncryption, id_RSASSA_PSS, RSAPublicKey } from "@peculiar/asn1-rsa";
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { AlgorithmIdentifier, SubjectPublicKeyInfo } from "@peculiar/asn1-x509";
-import { BufferSourceConverter } from "pvtsutils";
+import { isBufferSource, toUint8Array } from "@peculiar/utils";
 import { container } from "tsyringe";
-import { AlgorithmProvider, diAlgorithmProvider } from "./algorithm";
+import type { AlgorithmProvider } from "./algorithm";
+import { diAlgorithmProvider } from "./algorithm";
 import { PemConverter } from "./pem_converter";
-import { AsnEncodedType, PemData } from "./pem_data";
+import type { AsnEncodedType } from "./pem_data";
+import { PemData } from "./pem_data";
 import { CryptoProvider, cryptoProvider } from "./provider";
-import { TextConverter, TextObject } from "./text_converter";
-import { ParseOptions } from "./types";
+import type { TextObject } from "./text_converter";
+import { TextConverter } from "./text_converter";
+import type { ParseOptions } from "./types";
 
 export interface IPublicKeyContainer {
   publicKey: PublicKey;
@@ -29,10 +32,7 @@ export class PublicKey extends PemData<SubjectPublicKeyInfo> {
    * @param data Public key data
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public static async create(
-    data: PublicKeyType,
-    crypto = cryptoProvider.get(),
-  ): Promise<PublicKey> {
+  public static async create(data: PublicKeyType, crypto = cryptoProvider.get()): Promise<PublicKey> {
     if (data instanceof PublicKey) {
       return data;
     } else if (CryptoProvider.isCryptoKey(data)) {
@@ -44,7 +44,7 @@ export class PublicKey extends PemData<SubjectPublicKeyInfo> {
       return new PublicKey(spki);
     } else if ((data as IPublicKeyContainer).publicKey) {
       return (data as IPublicKeyContainer).publicKey;
-    } else if (BufferSourceConverter.isBufferSource(data)) {
+    } else if (isBufferSource(data)) {
       return new PublicKey(data as BufferSource);
     } else {
       throw new TypeError("Unsupported PublicKeyType");
@@ -91,16 +91,8 @@ export class PublicKey extends PemData<SubjectPublicKeyInfo> {
    * @param keyUsages A list of key usages
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public async export(
-    algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams,
-    keyUsages: KeyUsage[],
-    crypto?: Crypto,
-  ): Promise<CryptoKey>;
-  public async export(
-    arg1?: Crypto | Algorithm | EcKeyImportParams | RsaHashedImportParams,
-    arg2?: KeyUsage[],
-    arg3?: Crypto,
-  ) {
+  public async export(algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams, keyUsages: KeyUsage[], crypto?: Crypto): Promise<CryptoKey>;
+  public async export(arg1?: Crypto | Algorithm | EcKeyImportParams | RsaHashedImportParams, arg2?: KeyUsage[], arg3?: Crypto) {
     let crypto: Crypto | undefined;
     let keyUsages: KeyUsage[] = ["verify"];
     let algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams = {
@@ -136,13 +128,9 @@ export class PublicKey extends PemData<SubjectPublicKeyInfo> {
     const algorithm = (this.algorithm = algProv.toWebAlgorithm(asn.algorithm) as any);
     switch (asn.algorithm.algorithm) {
       case id_rsaEncryption: {
-        const rsaPublicKey = AsnConvert.parse(
-          asn.subjectPublicKey,
-          RSAPublicKey,
-          this.parseOptions,
-        );
-        const modulus = BufferSourceConverter.toUint8Array(rsaPublicKey.modulus);
-        algorithm.publicExponent = BufferSourceConverter.toUint8Array(rsaPublicKey.publicExponent);
+        const rsaPublicKey = AsnConvert.parse(asn.subjectPublicKey, RSAPublicKey, this.parseOptions);
+        const modulus = toUint8Array(rsaPublicKey.modulus);
+        algorithm.publicExponent = toUint8Array(rsaPublicKey.publicExponent);
         algorithm.modulusLength = (!modulus[0] ? modulus.slice(1) : modulus).byteLength << 3;
         break;
       }
@@ -159,10 +147,7 @@ export class PublicKey extends PemData<SubjectPublicKeyInfo> {
    * @param algorithm Hash algorithm
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public async getThumbprint(
-    algorithm: globalThis.AlgorithmIdentifier,
-    crypto?: Crypto,
-  ): Promise<ArrayBuffer>;
+  public async getThumbprint(algorithm: globalThis.AlgorithmIdentifier, crypto?: Crypto): Promise<ArrayBuffer>;
   public async getThumbprint(arg1?: Crypto | globalThis.AlgorithmIdentifier, arg2?: Crypto) {
     let crypto: Crypto | undefined;
     let algorithm: globalThis.AlgorithmIdentifier = "SHA-1";
@@ -190,10 +175,7 @@ export class PublicKey extends PemData<SubjectPublicKeyInfo> {
    * @param algorithm Hash algorithm
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public async getKeyIdentifier(
-    algorithm: globalThis.AlgorithmIdentifier,
-    crypto?: Crypto,
-  ): Promise<ArrayBuffer>;
+  public async getKeyIdentifier(algorithm: globalThis.AlgorithmIdentifier, crypto?: Crypto): Promise<ArrayBuffer>;
   public async getKeyIdentifier(arg1?: Crypto | globalThis.AlgorithmIdentifier, arg2?: Crypto) {
     let crypto: Crypto | undefined;
     let algorithm: globalThis.AlgorithmIdentifier = "SHA-1";

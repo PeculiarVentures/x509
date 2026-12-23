@@ -1,10 +1,11 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { BufferSourceConverter } from "pvtsutils";
+import { isBufferSource } from "@peculiar/utils";
 import { Extension } from "../extension";
-import { GeneralNames, JsonGeneralNames } from "../general_name";
-import { TextObject } from "../text_converter";
-import { ParseOptions } from "../types";
+import type { JsonGeneralNames } from "../general_name";
+import { GeneralNames } from "../general_name";
+import type { TextObject } from "../text_converter";
+import type { ParseOptions } from "../types";
 
 /**
  * Represents the Issuer Alternative Name certificate extension
@@ -27,14 +28,14 @@ export class IssuerAlternativeNameExtension extends Extension {
    */
   public constructor(data?: JsonGeneralNames, critical?: boolean);
   public constructor(...args: any[]) {
-    if (BufferSourceConverter.isBufferSource(args[0])) {
+    if (isBufferSource(args[0])) {
       super(args[0] as BufferSource, args[1] as ParseOptions | undefined);
     } else {
       super(asn1X509.id_ce_issuerAltName, args[1], new GeneralNames(args[0] || []).rawData);
     }
   }
 
-  onInit(asn: asn1X509.Extension) {
+  override onInit(asn: asn1X509.Extension) {
     super.onInit(asn);
     // value
     const value = AsnConvert.parse(asn.extnValue, asn1X509.GeneralNames, this.parseOptions);

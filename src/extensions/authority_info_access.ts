@@ -1,10 +1,11 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { BufferSourceConverter } from "pvtsutils";
+import { isBufferSource } from "@peculiar/utils";
 import { Extension } from "../extension";
 import { TextObject } from "../text_converter";
 import { GeneralName } from "../general_name";
-import { ParseOptions } from "../types";
+import type { ParseOptions } from "../types";
+import { selfProducedParseOptions } from "../utils";
 
 export type AccessItemTypes = GeneralName | GeneralName[] | string | string[];
 export interface AuthorityInfoAccessParams {
@@ -44,7 +45,7 @@ export class AuthorityInfoAccessExtension extends Extension {
    */
   public constructor(params: AuthorityInfoAccessParams, critical?: boolean);
   public constructor(...args: any[]) {
-    if (BufferSourceConverter.isBufferSource(args[0])) {
+    if (isBufferSource(args[0])) {
       super(args[0] as BufferSource, args[1] as ParseOptions | undefined);
     } else if (args[0] instanceof asn1X509.AuthorityInfoAccessSyntax) {
       const value = new asn1X509.AuthorityInfoAccessSyntax(args[0]);
@@ -67,7 +68,7 @@ export class AuthorityInfoAccessExtension extends Extension {
     this.caRepository ??= [];
   }
 
-  protected onInit(asn: asn1X509.Extension) {
+  protected override onInit(asn: asn1X509.Extension) {
     super.onInit(asn);
 
     this.ocsp = [];
@@ -75,11 +76,7 @@ export class AuthorityInfoAccessExtension extends Extension {
     this.timeStamping = [];
     this.caRepository = [];
 
-    const aia = AsnConvert.parse(
-      asn.extnValue,
-      asn1X509.AuthorityInfoAccessSyntax,
-      this.parseOptions,
-    );
+    const aia = AsnConvert.parse(asn.extnValue, asn1X509.AuthorityInfoAccessSyntax, this.parseOptions);
     aia.forEach((accessDescription) => {
       switch (accessDescription.accessMethod) {
         case asn1X509.id_ad_ocsp:
@@ -144,12 +141,7 @@ function addUrlsToObject(obj: TextObject, key: string, urls: GeneralName[]) {
   }
 }
 
-function addAccessDescriptions(
-  value: asn1X509.AuthorityInfoAccessSyntax,
-  params: AuthorityInfoAccessParams,
-  method: string,
-  key: keyof AuthorityInfoAccessParams,
-) {
+function addAccessDescriptions(value: asn1X509.AuthorityInfoAccessSyntax, params: AuthorityInfoAccessParams, method: string, key: keyof AuthorityInfoAccessParams) {
   const items = params[key];
   if (items) {
     const array = Array.isArray(items) ? items : [items];
@@ -160,7 +152,7 @@ function addAccessDescriptions(
       value.push(
         new asn1X509.AccessDescription({
           accessMethod: method,
-          accessLocation: AsnConvert.parse(url.rawData, asn1X509.GeneralName),
+          accessLocation: AsnConvert.parse(url.rawData, asn1X509.GeneralName, selfProducedParseOptions),
         }),
       );
     });

@@ -19,13 +19,7 @@ export class OcspResponseStatusError extends OcspError {
   }
 }
 
-export type OcspVerifyErrorCode =
-  | "signature"
-  | "authorization"
-  | "freshness"
-  | "nonce"
-  | "certId"
-  | "responder";
+export type OcspVerifyErrorCode = "signature" | "authorization" | "freshness" | "nonce" | "certId" | "responder";
 
 export class OcspVerifyError extends OcspError {
   public readonly code: OcspVerifyErrorCode;

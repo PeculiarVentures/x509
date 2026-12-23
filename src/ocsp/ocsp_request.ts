@@ -1,14 +1,16 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { Extension as AsnExtension } from "@peculiar/asn1-x509";
 import { Extension } from "../extension";
-import { AsnEncodedType, PemData } from "../pem_data";
+import type { AsnEncodedType } from "../pem_data";
+import { PemData } from "../pem_data";
 import { cryptoProvider } from "../provider";
 import { PemConverter } from "../pem_converter";
-import { ParseOptions } from "../types";
+import type { ParseOptions } from "../types";
 import { X509Certificate } from "../x509_cert";
 import { CertID, OCSPRequest, Request, TBSRequest, Version } from "@peculiar/asn1-ocsp";
 import { createOcspNonceExtension, getOcspNonce } from "./nonce";
-import { OcspCertId, OcspHashAlgorithm } from "./ocsp_cert_id";
+import type { OcspHashAlgorithm } from "./ocsp_cert_id";
+import { OcspCertId } from "./ocsp_cert_id";
 
 export interface OcspRequestCreateParams {
   /**
@@ -52,9 +54,7 @@ export class OcspRequest extends PemData<OCSPRequest> {
    */
   public get requests(): OcspCertId[] {
     if (!this.#requests) {
-      this.#requests = this.asn.tbsRequest.requestList.map(
-        (o) => new OcspCertId(o.reqCert, this.parseOptions),
-      );
+      this.#requests = this.asn.tbsRequest.requestList.map((o) => new OcspCertId(o.reqCert, this.parseOptions));
     }
 
     return this.#requests;
@@ -67,9 +67,7 @@ export class OcspRequest extends PemData<OCSPRequest> {
     if (!this.#extensions) {
       this.#extensions = [];
       if (this.asn.tbsRequest.requestExtensions) {
-        this.#extensions = this.asn.tbsRequest.requestExtensions.map(
-          (o) => new Extension(AsnConvert.serialize(o), this.parseOptions),
-        );
+        this.#extensions = this.asn.tbsRequest.requestExtensions.map((o) => new Extension(AsnConvert.serialize(o), this.parseOptions));
       }
     }
 

@@ -1,18 +1,25 @@
-// eslint-disable-next-line import/no-unresolved
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  // Same class-field semantics as tsc and tsdown with "useDefineForClassFields": false.
+  // Vite maps that tsconfig option only to setPublicClassFields, so class fields
+  // without an initializer would still be emitted and reset values set by a base constructor.
+  oxc: {
+    assumptions: { setPublicClassFields: true },
+    typescript: { removeClassFieldsWithoutInitializer: true },
+  },
   test: {
-    globals: true,
     environment: "node",
-    include: ["test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}", "test/**/*.ts"],
+    include: ["src/**/*.spec.ts"],
+    // Loads the Reflect polyfill tsyringe needs and registers the @peculiar/webcrypto provider.
+    setupFiles: ["vitest.setup.ts"],
+    // Carried over from the old config: RSA key generation can be slow on CI runners.
+    testTimeout: 10000,
     coverage: {
       provider: "v8",
-      reporter: ["text", "lcov", "text-summary"],
-      include: ["src/**/*.ts"],
-      exclude: ["**/*.d.ts"],
+      reporter: ["text", "lcov"],
+      include: ["src/**/*"],
+      exclude: ["src/**/*.spec.ts", "build/**"],
     },
-    testTimeout: 10000,
-    setupFiles: ["./vitest.setup.ts"],
   },
 });

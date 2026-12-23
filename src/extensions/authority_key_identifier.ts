@@ -1,12 +1,15 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { BufferSourceConverter, Convert } from "pvtsutils";
+import { hex, isBufferSource, toArrayBuffer } from "@peculiar/utils";
+import { hexOptions } from "../utils";
 import { Extension } from "../extension";
 import { GeneralNames } from "../general_name";
 import { cryptoProvider } from "../provider";
-import { PublicKey, PublicKeyType } from "../public_key";
-import { TextObject } from "../text_converter";
-import { ParseOptions } from "../types";
+import type { PublicKeyType } from "../public_key";
+import { PublicKey } from "../public_key";
+import type { TextObject } from "../text_converter";
+import type { ParseOptions } from "../types";
+import { selfProducedParseOptions } from "../utils";
 
 export interface CertificateIdentifier {
   /**
@@ -31,34 +34,22 @@ export class AuthorityKeyIdentifierExtension extends Extension {
    * @param critical Indicates where extension is critical. Default is `false`
    * @param crypto WebCrypto provider. Default is from CryptoProvider
    */
-  public static async create(
-    certId: CertificateIdentifier,
-    critical?: boolean,
-    crypto?: Crypto,
-  ): Promise<AuthorityKeyIdentifierExtension>;
+  public static async create(certId: CertificateIdentifier, critical?: boolean, crypto?: Crypto): Promise<AuthorityKeyIdentifierExtension>;
   /**
    * Creates authority key identifier extension from public key data
    * @param publicKey Public key data
    * @param critical Indicates where extension is critical. Default is `false`
    * @param crypto WebCrypto provider. Default is from CryptoProvider
    */
-  public static async create(
-    publicKey: PublicKeyType,
-    critical?: boolean,
-    crypto?: Crypto,
-  ): Promise<AuthorityKeyIdentifierExtension>;
-  public static async create(
-    param: PublicKeyType | CertificateIdentifier,
-    critical = false,
-    crypto = cryptoProvider.get(),
-  ) {
+  public static async create(publicKey: PublicKeyType, critical?: boolean, crypto?: Crypto): Promise<AuthorityKeyIdentifierExtension>;
+  public static async create(param: PublicKeyType | CertificateIdentifier, critical = false, crypto = cryptoProvider.get()) {
     if ("name" in param && "serialNumber" in param) {
       return new AuthorityKeyIdentifierExtension(param, critical);
     }
     const key = await PublicKey.create(param, crypto);
     const id = await key.getKeyIdentifier(crypto);
 
-    return new AuthorityKeyIdentifierExtension(Convert.ToHex(id), critical);
+    return new AuthorityKeyIdentifierExtension(hex.encode(id), critical);
   }
 
   /**
@@ -90,41 +81,40 @@ export class AuthorityKeyIdentifierExtension extends Extension {
    */
   public constructor(id: CertificateIdentifier, critical?: boolean);
   public constructor(...args: any[]) {
-    if (BufferSourceConverter.isBufferSource(args[0])) {
+    if (isBufferSource(args[0])) {
       super(args[0] as BufferSource, args[1] as ParseOptions | undefined);
     } else if (typeof args[0] === "string") {
       const value = new asn1X509.AuthorityKeyIdentifier({
-        keyIdentifier: new asn1X509.KeyIdentifier(Convert.FromHex(args[0])),
+        keyIdentifier: new asn1X509.KeyIdentifier(hex.decode(args[0], hexOptions)),
       });
       super(asn1X509.id_ce_authorityKeyIdentifier, args[1], AsnConvert.serialize(value));
     } else {
       const certId = args[0] as CertificateIdentifier;
       const certIdName =
         certId.name instanceof GeneralNames
-          ? AsnConvert.parse(certId.name.rawData, asn1X509.GeneralNames)
+          ? // The GeneralNames instance already parsed this buffer.
+            AsnConvert.parse(certId.name.rawData, asn1X509.GeneralNames, selfProducedParseOptions)
           : certId.name;
       const value = new asn1X509.AuthorityKeyIdentifier({
         authorityCertIssuer: certIdName,
-        authorityCertSerialNumber: Convert.FromHex(certId.serialNumber),
+        authorityCertSerialNumber: toArrayBuffer(hex.decode(certId.serialNumber, hexOptions)),
       });
       super(asn1X509.id_ce_authorityKeyIdentifier, args[1], AsnConvert.serialize(value));
     }
   }
 
-  protected onInit(asn: asn1X509.Extension) {
+  protected override onInit(asn: asn1X509.Extension) {
     super.onInit(asn);
 
     const aki = AsnConvert.parse(asn.extnValue, asn1X509.AuthorityKeyIdentifier, this.parseOptions);
     if (aki.keyIdentifier) {
-      this.keyId = Convert.ToHex(aki.keyIdentifier);
+      this.keyId = hex.encode(aki.keyIdentifier);
     }
 
     if (aki.authorityCertIssuer || aki.authorityCertSerialNumber) {
       this.certId = {
         name: aki.authorityCertIssuer || [],
-        serialNumber: aki.authorityCertSerialNumber
-          ? Convert.ToHex(aki.authorityCertSerialNumber)
-          : "",
+        serialNumber: aki.authorityCertSerialNumber ? hex.encode(aki.authorityCertSerialNumber) : "",
       };
     }
   }

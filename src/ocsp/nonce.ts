@@ -1,5 +1,5 @@
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
-import { BufferSourceConverter } from "pvtsutils";
+import { toArrayBuffer } from "@peculiar/utils";
 import { Extension } from "../extension";
 import { id_pkix_ocsp_nonce } from "@peculiar/asn1-ocsp";
 
@@ -16,7 +16,7 @@ export function getOcspNonce(extensions: Extension[]): ArrayBuffer | undefined {
 }
 
 export function createOcspNonceExtension(nonce: BufferSource): Extension {
-  const value = AsnConvert.serialize(new OctetString(BufferSourceConverter.toArrayBuffer(nonce)));
+  const value = AsnConvert.serialize(new OctetString(toArrayBuffer(nonce)));
 
   return new Extension(id_pkix_ocsp_nonce, false, value);
 }

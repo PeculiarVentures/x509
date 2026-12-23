@@ -1,12 +1,12 @@
 import { AsnConvert, OctetString } from "@peculiar/asn1-schema";
 import { CertID } from "@peculiar/asn1-ocsp";
 import { SubjectPublicKeyInfo } from "@peculiar/asn1-x509";
-import { BufferSourceConverter, Convert, isEqual } from "pvtsutils";
+import { equal, hex, isBufferSource } from "@peculiar/utils";
 import { container } from "tsyringe";
 import { AsnData } from "../asn_data";
 import { AlgorithmProvider, diAlgorithmProvider } from "../algorithm";
 import { cryptoProvider } from "../provider";
-import { ParseOptions } from "../types";
+import type { ParseOptions } from "../types";
 import { getCertificateSerialNumber, normalizeCertificateSerialNumber } from "../utils";
 import { X509Certificate } from "../x509_cert";
 
@@ -71,9 +71,7 @@ export class OcspCertId extends AsnData<CertID> {
    */
   public constructor(raw: BufferSource, options?: ParseOptions);
   public constructor(param: BufferSource | CertID, options?: ParseOptions) {
-    const args = BufferSourceConverter.isBufferSource(param)
-      ? [param, CertID, options]
-      : [param, options];
+    const args = isBufferSource(param) ? [param, CertID, options] : [param, options];
     super(args[0] as any, args[1] as any, args[2] as any);
   }
 
@@ -88,12 +86,7 @@ export class OcspCertId extends AsnData<CertID> {
    * @param hash Hash algorithm. Default is SHA-256
    * @param crypto Crypto provider. Default is from CryptoProvider
    */
-  public static async create(
-    issuer: X509Certificate,
-    target: X509Certificate,
-    hash: OcspHashAlgorithm = "SHA-256",
-    crypto = cryptoProvider.get(),
-  ): Promise<OcspCertId> {
+  public static async create(issuer: X509Certificate, target: X509Certificate, hash: OcspHashAlgorithm = "SHA-256", crypto = cryptoProvider.get()): Promise<OcspCertId> {
     const algProv = container.resolve<AlgorithmProvider>(diAlgorithmProvider);
     const hashAlgorithm = algProv.toAsnAlgorithm({ name: hash });
 
@@ -131,12 +124,9 @@ export class OcspCertId extends AsnData<CertID> {
     if (data instanceof OcspCertId) {
       return (
         this.asn.hashAlgorithm.algorithm === data.asn.hashAlgorithm.algorithm &&
-        isHashParametersEqual(
-          this.asn.hashAlgorithm.parameters,
-          data.asn.hashAlgorithm.parameters,
-        ) &&
-        isEqual(this.issuerNameHash, data.issuerNameHash) &&
-        isEqual(this.issuerKeyHash, data.issuerKeyHash) &&
+        isHashParametersEqual(this.asn.hashAlgorithm.parameters, data.asn.hashAlgorithm.parameters) &&
+        equal(this.issuerNameHash, data.issuerNameHash) &&
+        equal(this.issuerKeyHash, data.issuerKeyHash) &&
         this.serialNumber.toLowerCase() === data.serialNumber.toLowerCase()
       );
     }
@@ -157,8 +147,8 @@ export class OcspCertId extends AsnData<CertID> {
 
     return {
       hashAlgorithm: name,
-      issuerNameHash: Convert.ToHex(this.issuerNameHash),
-      issuerKeyHash: Convert.ToHex(this.issuerKeyHash),
+      issuerNameHash: hex.encode(this.issuerNameHash),
+      issuerKeyHash: hex.encode(this.issuerKeyHash),
       serialNumber: this.serialNumber,
     };
   }
@@ -174,7 +164,7 @@ function isHashParametersEqual(a?: ArrayBuffer | null, b?: ArrayBuffer | null): 
     return normA === normB;
   }
 
-  return isEqual(normA, normB);
+  return equal(normA, normB);
 }
 
 function normalizeHashParameters(params?: ArrayBuffer | null): ArrayBuffer | null {
