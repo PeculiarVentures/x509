@@ -165,6 +165,13 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     );
   }
 
+  async function issueNamed(subject: x509.JsonNameParams, keys: CryptoKeyPair, issuerName: x509.JsonNameParams, signer: CryptoKeyPair) {
+    return x509.X509CertificateGenerator.create(
+      { subject: new x509.Name(subject), issuer: new x509.Name(issuerName), publicKey: keys.publicKey, signingKey: signer.privateKey, signingAlgorithm: algorithm },
+      crypto,
+    );
+  }
+
   beforeAll(async () => {
     [rootKeys, issuerKeys, leafKeys, otherKeys] = await Promise.all(Array.from({ length: 4 }, () => crypto.subtle.generateKey(algorithm, false, ["sign", "verify"])));
     root = await issue("Root", rootKeys, undefined, [new x509.SubjectKeyIdentifierExtension("aa")]);
@@ -208,6 +215,37 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     expect(new Uint8Array(signer.issuerName.toArrayBuffer())).not.toEqual(new Uint8Array(anchor.subjectName.toArrayBuffer()));
     expect(signer.issuer).toBe(anchor.subject);
     expect(ids(await new x509.X509ChainBuilder().buildToAnchor(signer, { trustAnchors: anchor }))).toEqual(ids([signer, anchor]));
+  });
+
+  describe("distinguished name matching (RFC 5280 section 7.1)", () => {
+    it.each<[string, x509.JsonNameParams, x509.JsonNameParams]>([
+      ["case", [{ C: ["US"] }, { CN: ["Example CA"] }], [{ C: ["us"] }, { CN: ["example ca"] }]],
+      ["spaces", [{ CN: ["Example CA"] }], [{ CN: [{ printableString: "  Example   CA " }] }]],
+      ["string type and case", [{ CN: [{ printableString: "Example CA" }] }], [{ CN: [{ utf8String: "EXAMPLE CA" }] }]],
+      ["order in a multi-valued RDN", [{ O: ["Example"], CN: ["CA"] }], [{ CN: ["CA"], O: ["Example"] }]],
+    ])("finds an issuer whose subject differs only in %s", async (_, subject, issuerName) => {
+      const ca = await issueNamed(subject, issuerKeys, [{ CN: ["ROOT"] }], rootKeys);
+      const signer = await issueNamed([{ CN: ["Signer"] }], leafKeys, issuerName, issuerKeys);
+      const builder = new x509.X509ChainBuilder({ certificates: [otherRoot, ca, root] });
+      expect(ids(await builder.build(signer, crypto))).toEqual(ids([signer, ca, root]));
+      expect(ids(await builder.buildToAnchor(signer, { trustAnchors: root }))).toEqual(ids([signer, ca, root]));
+    });
+
+    it("does not use an issuer with another name, even if its key fits", async () => {
+      const ca = await issueNamed([{ CN: ["Example CA"] }, { O: ["Example"] }], issuerKeys, [{ CN: ["Root"] }], rootKeys);
+      const signer = await issueNamed([{ CN: ["Signer"] }], leafKeys, [{ O: ["Example"] }, { CN: ["Example CA"] }], issuerKeys);
+      const builder = new x509.X509ChainBuilder({ certificates: [ca, root] });
+      expect(ids(await builder.build(signer, crypto))).toEqual(ids([signer]));
+      await expect(builder.buildToAnchor(signer, { trustAnchors: root })).rejects.toMatchObject({ code: "NO_PATH", rejections: [{ certificate: signer, reason: "NO_ISSUER" }] });
+    });
+
+    it("ends the chain at a self-signed certificate whose subject and issuer differ only in case", async () => {
+      const anchor = await issueNamed([{ CN: ["Root"] }], rootKeys, [{ CN: ["ROOT"] }], rootKeys);
+      expect(anchor.subject).not.toBe(anchor.issuer);
+      expect(await anchor.isSelfSigned(crypto)).toBe(true);
+      const builder = new x509.X509ChainBuilder({ certificates: [issuer, anchor] });
+      expect(ids(await builder.build(leaf, crypto))).toEqual(ids([leaf, issuer, anchor]));
+    });
   });
 
   it("includes an anchor supplied outside the pool and uses the explicit crypto provider", async () => {
@@ -537,8 +575,8 @@ describe("X509ChainBuilder.buildToAnchor", () => {
   it("preserves cancellation before reporting an exhausted search", async () => {
     const controller = new AbortController();
     const reason = new Error("cancelled before NO_PATH");
-    const issuerName = leaf.issuer;
-    vi.spyOn(leaf, "issuer", "get").mockImplementationOnce(() => {
+    const { issuerName } = leaf;
+    vi.spyOn(leaf, "issuerName", "get").mockImplementationOnce(() => {
       // Schedule cancellation after preparation, at the first traversal checkpoint.
       queueMicrotask(() => controller.abort(reason));
       return issuerName;

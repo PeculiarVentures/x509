@@ -34,7 +34,7 @@ To require paths to several roots, make a separate call for each root and the ap
 
 ## Alternative paths and cycles
 
-Issuer matching requires exact equality of the library's `subject` and `issuer` string representations, as in `build()`. This is not full X.500 distinguished-name matching: case folding, whitespace normalization, and equivalent attribute orderings within an RDN are not handled. Different ASN.1 string types, such as PrintableString and UTF8String, can still match when they decode to the same string representation.
+Issuer names are matched by the rules of [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. A name match only selects candidates: the signature is always verified.
 
 The search uses depth-first backtracking. Same-name issuer candidates are ranked as follows:
 
