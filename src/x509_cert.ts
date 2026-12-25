@@ -430,8 +430,12 @@ export class X509Certificate extends PemData<Certificate> implements IPublicKeyC
     return await crypto.subtle.digest(algorithm, this.rawData);
   }
 
+  /**
+   * Returns `true` if the subject and issuer names match by RFC 5280 section 7.1 and the certificate is signed with its own key
+   * @param crypto Crypto provider. Default is from CryptoProvider
+   */
   public async isSelfSigned(crypto = cryptoProvider.get()): Promise<boolean> {
-    return this.subject === this.issuer && (await this.verify({ signatureOnly: true }, crypto));
+    return this.subjectName.matchingKey === this.issuerName.matchingKey && (await this.verify({ signatureOnly: true }, crypto));
   }
 
   public override toTextObject(): TextObject {

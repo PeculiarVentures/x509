@@ -2,7 +2,9 @@ import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
 import { equal, hex, isBufferSource } from "@peculiar/utils";
 import type { AuthorityKeyIdentifierExtension, SubjectKeyIdentifierExtension } from "./extensions";
+import { Name } from "./name";
 import { cryptoProvider } from "./provider";
+import { selfProducedParseOptions } from "./utils";
 import type { X509Certificate } from "./x509_cert";
 import { X509Certificates } from "./x509_certs";
 
@@ -87,6 +89,19 @@ export class X509ChainBuildError extends Error {
   }
 }
 
+/** Returns the key that finds issuers: it is the same for names that match by RFC 5280 section 7.1. */
+function getNameKey(certificate: X509Certificate, field: "subject" | "issuer"): string {
+  const name = certificate[`${field}Name`] as Name | undefined;
+  if (name instanceof Name) {
+    return name.matchingKey;
+  }
+
+  // A certificate from another package copy has a different Name class, so read the name from its DER.
+  // That copy has already applied its own parse limits.
+  const { tbsCertificate } = AsnConvert.parse(certificate.rawData, asn1X509.Certificate, selfProducedParseOptions);
+  return new Name(tbsCertificate[field]).matchingKey;
+}
+
 /**
  * Represents a chain-building engine for X509Certificate certificates
  * @example
@@ -142,7 +157,7 @@ export class X509ChainBuilder {
    * Searches alternative branches in deterministic depth-first order: anchors, AKI/SKI matches, then other
    * same-name issuers, with complete DER as the tie-breaker. Identifiers are hints, not hard constraints.
    * Determinism applies to the DER path; DER-identical objects are represented by the first instance added.
-   * Issuer names must have equal subject/issuer string representations; full X.500 name matching is not performed.
+   * Subject and issuer names are matched by the rules of RFC 5280 section 7.1.
    * Does not validate dates, CA constraints, usage, policies, or revocation. Partial paths are never returned.
    * @param cert Starting certificate
    * @param params Trusted endpoints, resource limits, and optional cooperative cancellation
@@ -157,10 +172,12 @@ export class X509ChainBuilder {
   }
 
   private async findIssuer(cert: X509Certificate, crypto = cryptoProvider.get()) {
-    if (!(await cert.isSelfSigned(crypto))) {
+    // Not cert.isSelfSigned(): in a certificate from an older package copy it compares the names in another way
+    const issuerKey = getNameKey(cert, "issuer");
+    if (!(getNameKey(cert, "subject") === issuerKey && (await cert.verify({ signatureOnly: true }, crypto)))) {
       const akiExt = cert.getExtension<AuthorityKeyIdentifierExtension>(asn1X509.id_ce_authorityKeyIdentifier);
       for (const item of this.certificates) {
-        if (item.subject !== cert.issuer) {
+        if (getNameKey(item, "subject") !== issuerKey) {
           continue;
         }
 
@@ -321,7 +338,7 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
     } catch {
       // Full extension validation is outside the chain builder's contract.
     }
-    const subject = node.certificate.subject;
+    const subject = getNameKey(node.certificate, "subject");
     const group = bySubject.get(subject);
     if (group) {
       group.push(node);
@@ -335,7 +352,7 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
     let issuers = candidates.get(node);
     if (!issuers) {
       const priority = (issuer: ChainSearchNode) => (issuer.anchor ? 0 : node.aki && node.aki === issuer.ski ? 1 : 2);
-      issuers = (bySubject.get(node.certificate.issuer) || []).slice().sort((a, b) => priority(a) - priority(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      issuers = (bySubject.get(getNameKey(node.certificate, "issuer")) || []).slice().sort((a, b) => priority(a) - priority(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       candidates.set(node, issuers);
     }
     return { node, candidates: issuers, next: 0 };

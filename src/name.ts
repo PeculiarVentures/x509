@@ -1,6 +1,7 @@
 import { AttributeTypeAndValue, Name as AsnName, RelativeDistinguishedName } from "@peculiar/asn1-x509";
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { hex, isBufferSource, toArrayBuffer, utf8 } from "@peculiar/utils";
+import { getNameMatchingKey } from "./name_matching";
 import { hexOptions } from "./utils";
 import { cryptoProvider } from "./provider";
 
@@ -130,6 +131,11 @@ export class Name {
    * ASN.1 Name
    */
   private asn = new AsnName();
+
+  /**
+   * Key for comparing names
+   */
+  #matchingKey?: string;
 
   /**
    * Creates a new instance
@@ -378,6 +384,17 @@ export class Name {
    */
   public toArrayBuffer() {
     return AsnConvert.serialize(this.asn);
+  }
+
+  /**
+   * Gets a key that is the same for all names that match by the rules of RFC 5280 section 7.1.
+   * It is meant for comparison only, its format may change
+   * @internal
+   */
+  public get matchingKey(): string {
+    this.#matchingKey ??= getNameMatchingKey(this.asn);
+
+    return this.#matchingKey;
   }
 
   /**
