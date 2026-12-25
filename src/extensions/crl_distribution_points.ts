@@ -1,6 +1,6 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { isBufferSource } from "@peculiar/utils";
+import { hex, isBufferSource } from "@peculiar/utils";
 import { Extension } from "../extension";
 import { TextObject } from "../text_converter";
 import { GeneralName } from "../general_name";
@@ -67,18 +67,30 @@ export class CRLDistributionPointsExtension extends Extension {
     obj["Distribution Point"] = this.distributionPoints.map((dp) => {
       const dpObj = new TextObject("");
       if (dp.distributionPoint?.fullName) {
-        dpObj[""] = dp.distributionPoint.fullName.map((name) => new GeneralName(name).toString()).join(", ");
+        dpObj[""] = dp.distributionPoint.fullName.map((name) => this.nameToString(name)).join(", ");
       }
       if (dp.reasons) {
         dpObj["Reasons"] = dp.reasons.toString();
       }
       if (dp.cRLIssuer) {
-        dpObj["CRL Issuer"] = dp.cRLIssuer.map((issuer) => issuer.toString()).join(", ");
+        dpObj["CRL Issuer"] = dp.cRLIssuer.map((issuer) => this.nameToString(issuer)).join(", ");
       }
 
       return dpObj;
     });
 
     return obj;
+  }
+
+  /**
+   * Formats a name for the text output. A name that GeneralName does not
+   * support (e.g. x400Address) is printed as the hex of its DER encoding.
+   */
+  private nameToString(name: asn1X509.GeneralName): string {
+    try {
+      return new GeneralName(name, this.parseOptions).toString();
+    } catch {
+      return hex.encode(AsnConvert.serialize(name));
+    }
   }
 }
