@@ -134,16 +134,16 @@ describe("X509ChainBuilder.buildToAnchor", () => {
   let damagedIssuer: x509.X509Certificate;
   let serial = 0;
 
-  function anchorProtocol() {
+  function anchorProtocol(anchor = root) {
     return {
-      rawData: root.rawData,
-      subject: root.subject,
-      issuer: root.issuer,
-      publicKey: root.publicKey,
-      signatureAlgorithm: root.signatureAlgorithm,
-      getExtension: root.getExtension.bind(root),
-      verify: root.verify.bind(root),
-      toString: root.toString.bind(root),
+      rawData: anchor.rawData,
+      subject: anchor.subject,
+      issuer: anchor.issuer,
+      publicKey: anchor.publicKey,
+      signatureAlgorithm: anchor.signatureAlgorithm,
+      getExtension: anchor.getExtension.bind(anchor),
+      verify: anchor.verify.bind(anchor),
+      toString: anchor.toString.bind(anchor),
     };
   }
 
@@ -244,6 +244,19 @@ describe("X509ChainBuilder.buildToAnchor", () => {
       expect(anchor.subject).not.toBe(anchor.issuer);
       expect(await anchor.isSelfSigned(crypto)).toBe(true);
       const builder = new x509.X509ChainBuilder({ certificates: [issuer, anchor] });
+      expect(ids(await builder.build(leaf, crypto))).toEqual(ids([leaf, issuer, anchor]));
+    });
+
+    it("ends the chain at such a certificate from an older package copy, which compares its names as strings", async () => {
+      const anchor = await issueNamed([{ CN: ["Root"] }], rootKeys, [{ CN: ["ROOT"] }], rootKeys);
+      const legacy = {
+        ...anchorProtocol(anchor),
+        serialNumber: anchor.serialNumber,
+        getThumbprint: anchor.getThumbprint.bind(anchor),
+        isSelfSigned: async () => anchor.subject === anchor.issuer && (await anchor.verify({ signatureOnly: true }, crypto)),
+      } as unknown as x509.X509Certificate;
+      expect(await legacy.isSelfSigned(crypto)).toBe(false);
+      const builder = new x509.X509ChainBuilder({ certificates: [issuer, legacy] });
       expect(ids(await builder.build(leaf, crypto))).toEqual(ids([leaf, issuer, anchor]));
     });
   });

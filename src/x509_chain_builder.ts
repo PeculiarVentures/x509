@@ -172,9 +172,10 @@ export class X509ChainBuilder {
   }
 
   private async findIssuer(cert: X509Certificate, crypto = cryptoProvider.get()) {
-    if (!(await cert.isSelfSigned(crypto))) {
+    // Not cert.isSelfSigned(): in a certificate from an older package copy it compares the names in another way
+    const issuerKey = getNameKey(cert, "issuer");
+    if (!(getNameKey(cert, "subject") === issuerKey && (await cert.verify({ signatureOnly: true }, crypto)))) {
       const akiExt = cert.getExtension<AuthorityKeyIdentifierExtension>(asn1X509.id_ce_authorityKeyIdentifier);
-      const issuerKey = getNameKey(cert, "issuer");
       for (const item of this.certificates) {
         if (getNameKey(item, "subject") !== issuerKey) {
           continue;
