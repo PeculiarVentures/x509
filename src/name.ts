@@ -12,7 +12,8 @@ function isOID(id: string) {
 
 export type IdOrName = Record<string, string>;
 export class NameIdentifier {
-  private items: IdOrName = {};
+  // Lowercase keys, because attribute type names are case-insensitive
+  private items = new Map<string, string>();
 
   public constructor(names: Record<string, string> = {}) {
     for (const id in names) {
@@ -21,7 +22,7 @@ export class NameIdentifier {
   }
 
   public get(idOrName: string): string | null {
-    return this.items[idOrName] || null;
+    return this.items.get(idOrName.toLowerCase()) ?? null;
   }
 
   public findId(idOrName: string): string | null {
@@ -33,8 +34,8 @@ export class NameIdentifier {
   }
 
   public register(id: string, name: string) {
-    this.items[id] = name;
-    this.items[name] = id;
+    this.items.set(id.toLowerCase(), name);
+    this.items.set(name.toLowerCase(), id);
   }
 }
 
@@ -45,7 +46,9 @@ names.register("ST", "2.5.4.8"); // stateOrProvinceName
 names.register("O", "2.5.4.10"); // organizationName
 names.register("OU", "2.5.4.11"); // organizationalUnitName
 names.register("C", "2.5.4.6"); // countryName
+names.register("STREET", "2.5.4.9"); // streetAddress
 names.register("DC", "0.9.2342.19200300.100.1.25"); // domainComponent
+names.register("UID", "0.9.2342.19200300.100.1.1"); // userId
 names.register("E", "1.2.840.113549.1.9.1"); // emailAddress
 names.register("G", "2.5.4.42");
 names.register("I", "2.5.4.43");
