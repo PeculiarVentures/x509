@@ -34,7 +34,7 @@ To require paths to several roots, make a separate call for each root and the ap
 
 ## Alternative paths and cycles
 
-Issuer names are matched by the rules of [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. A name match only selects candidates: the signature is always verified.
+Issuer names are matched by the rules of [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. So must values with characters that [RFC 4518, section 2.4](https://www.rfc-editor.org/rfc/rfc4518.html#section-2.4) prohibits, among them those that were added after Unicode 3.2. A name match only selects candidates: the signature is always verified.
 
 The search uses depth-first backtracking. Same-name issuer candidates are ranked as follows:
 

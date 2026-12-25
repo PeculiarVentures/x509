@@ -1,9 +1,11 @@
 import type { AttributeTypeAndValue, Name as AsnName } from "@peculiar/asn1-x509";
 import { hex } from "@peculiar/utils";
+import { CASE_FOLDING_RANGES, CASE_FOLDING_STRINGS, PROHIBITED, SPACES } from "./stringprep_tables";
 
 const ID_DOMAIN_COMPONENT = "0.9.2342.19200300.100.1.25";
+const ID_EMAIL_ADDRESS = "1.2.840.113549.1.9.1";
 
-/** Attribute types whose values are compared with caseIgnoreMatch (RFC 4519, X.520) or its PKCS #9 counterpart (RFC 2985) */
+/** Attribute types whose values are compared with caseIgnoreMatch (RFC 4519, X.520) */
 const CASE_IGNORE_TYPES: ReadonlySet<string> = new Set([
   "2.5.4.3", // commonName
   "2.5.4.4", // surname
@@ -25,27 +27,52 @@ const CASE_IGNORE_TYPES: ReadonlySet<string> = new Set([
   "2.5.4.65", // pseudonym
   "2.5.4.97", // organizationIdentifier
   "0.9.2342.19200300.100.1.1", // userId
-  "1.2.840.113549.1.9.1", // emailAddress
 ]);
 
+// RFC 4518 section 2.2 lists these code points. Unicode properties would depend on the Unicode version of the runtime.
+// U+FE00-FE0F are the variation selectors that the RFC writes as "FF00-FE0F".
+const MAPPED_TO_SPACE = /[\t-\r\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g;
+const MAPPED_TO_NOTHING =
+  // oxlint-disable-next-line no-control-regex, no-misleading-character-class
+  /[\0-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u06dd\u070f\u1806\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2063\u206a-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffc\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu;
+
+let caseFolding: Map<string, string> | undefined;
+
+/** Folds case by RFC 3454 table B.2, which is meant to be applied before the normalization to NFKC. */
+function foldCase(value: string): string {
+  if (!caseFolding) {
+    caseFolding = new Map(CASE_FOLDING_STRINGS.map(([code, folded]) => [String.fromCodePoint(code), folded]));
+    for (const [first, last, step, offset] of CASE_FOLDING_RANGES) {
+      for (let code = first; code <= last; code += step) {
+        caseFolding.set(String.fromCodePoint(code), String.fromCodePoint(code + offset));
+      }
+    }
+  }
+
+  let result = "";
+  for (const char of value) {
+    result += caseFolding.get(char) ?? char;
+  }
+
+  return result;
+}
+
 /**
- * Prepares a string for caseIgnoreMatch (RFC 4518 section 2 with the RFC 5280 section 7.1 clarifications).
- * Prohibited code points are kept instead of failing the comparison, so a name always matches itself.
+ * Prepares a string for caseIgnoreMatch by RFC 4518 section 2, as RFC 5280 section 7.1 requires.
+ *
+ * Returns `undefined` if the string has a code point that section 2.4 prohibits. No mapping or normalization creates or
+ * removes one, so this is checked before the normalization, which knows newer Unicode versions than the RFC.
  */
-function prepareCaseIgnoreString(value: string): string {
-  return (
-    value
-      // Map (section 2.2): separators to a space, control and invisible characters to nothing
-      .replace(/[\t\n\v\f\r\u0085\p{Z}]/gu, " ")
-      .replace(/\p{Cc}|\p{Cf}|\p{Variation_Selector}|\u034F|\u1806|\uFFFC/gu, "")
-      // Fold case and normalize. Case folding, unlike toUpperCase(), keeps the dotless "ı" different from "i"
-      .normalize("NFKC")
-      .replace(/[^ı]+/g, (text) => text.toUpperCase().toLowerCase())
-      .normalize("NFKC")
-      // Insignificant spaces (section 2.6.1). A space with a combining mark is a character of its own
-      .replace(/ +(?!\p{M})/gu, " ")
-      .replace(/^ (?!\p{M})| $/gu, "")
-  );
+function prepareCaseIgnoreString(value: string): string | undefined {
+  const text = value.replace(MAPPED_TO_SPACE, " ").replace(MAPPED_TO_NOTHING, "");
+  if (PROHIBITED.test(text)) {
+    return undefined;
+  }
+
+  // Insignificant spaces (section 2.6.1): one between words, none at the ends
+  return foldCase(text)
+    .normalize("NFKC")
+    .replace(SPACES, (spaces, offset: number, all: string) => (offset === 0 || offset + spaces.length === all.length ? "" : " "));
 }
 
 function getAttributeKey({ type, value }: AttributeTypeAndValue): string {
@@ -53,12 +80,18 @@ function getAttributeKey({ type, value }: AttributeTypeAndValue): string {
     return JSON.stringify([type, "any", hex.encode(value.anyValue)]);
   }
 
-  let text = value.toString();
-  if (type === ID_DOMAIN_COMPONENT) {
-    // RFC 5280 section 7.3: a case-insensitive exact match of an ASCII label
-    text = text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
-  } else if (CASE_IGNORE_TYPES.has(type)) {
-    text = prepareCaseIgnoreString(text);
+  const text = value.toString();
+  if (type === ID_DOMAIN_COMPONENT || type === ID_EMAIL_ADDRESS) {
+    // RFC 5280 section 7.3 and pkcs9CaseIgnoreMatch of RFC 2985: only the case of ASCII letters is ignored
+    return JSON.stringify([type, "ascii", text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())]);
+  }
+  if (CASE_IGNORE_TYPES.has(type)) {
+    const prepared = prepareCaseIgnoreString(text);
+    if (prepared !== undefined) {
+      return JSON.stringify([type, "prepared", prepared]);
+    }
+    // The comparison is undefined by RFC 4518. Such a value matches only the very same string, so a name always matches
+    // itself and nothing else becomes equal.
   }
 
   return JSON.stringify([type, "string", text]);
@@ -68,7 +101,8 @@ function getAttributeKey({ type, value }: AttributeTypeAndValue): string {
  * Returns a key that is the same for all distinguished names that match by RFC 5280 section 7.1.
  *
  * The order of RDNs is significant, the order of attributes in a multi-valued RDN is not. Attribute values are compared
- * by the matching rule of their type, regardless of the ASN.1 string type. Values of other types must be the same.
+ * by the matching rule of their type, regardless of the ASN.1 string type. Values of other types must be the same, and so
+ * must values with code points that RFC 4518 prohibits (among them all that were not assigned in Unicode 3.2).
  */
 export function getNameMatchingKey(name: AsnName): string {
   return JSON.stringify(Array.from(name, (rdn) => Array.from(rdn, getAttributeKey).sort()));

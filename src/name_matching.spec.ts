@@ -11,6 +11,10 @@ function cn(utf8String: string): JsonNameParams {
   return [{ CN: [{ utf8String }] }];
 }
 
+function email(ia5String: string): JsonNameParams {
+  return [{ E: [{ ia5String }] }];
+}
+
 describe("Name.matchingKey", () => {
   it.each([
     ["case", "Example CA", "EXAMPLE ca"],
@@ -23,6 +27,9 @@ describe("Name.matchingKey", () => {
     ["sharp s", "Straße", "STRASSE"],
     ["composed and decomposed letters", "Caf\u00e9", "Cafe\u0301"],
     ["compatibility characters", "Example CA 1", "Ｅｘａｍｐｌｅ ＣＡ １"],
+    // RFC 3454 table B.2 maps U+0345 to an iota before the normalization, so the accent belongs to the iota
+    ["the case of a combining iota", "\u03b1\u0345\u0301", "\u03b1\u03af"],
+    ["the case of a capital I with a dot", "\u0130", "i\u0307"],
   ])("ignores differences in %s", (_, a, b) => {
     expect(matches(cn(a), cn(b))).toBe(true);
   });
@@ -33,8 +40,22 @@ describe("Name.matchingKey", () => {
     ["accents", "Café", "Cafe"],
     ["dotless i", "Işık", "Işik"],
     ["a space that carries a combining mark", "a \u0301b", "a b"],
+    ["the letter that an accent belongs to", "\u03b1\u0345\u0301", "\u03ac\u03b9"],
   ])("does not ignore %s", (_, a, b) => {
     expect(matches(cn(a), cn(b))).toBe(false);
+  });
+
+  it.each([
+    ["an unassigned code point (U+20BF, added in Unicode 10)", "\u20bf"],
+    ["a letter that is newer than Unicode 3.2 (U+1E9E)", "\u1e9e"],
+    ["a private use code point", "\ue000"],
+    ["a non-character", "\ufdd0"],
+    ["a replacement character", "\ufffd"],
+  ])("matches a value with %s only with the same string", (_, char) => {
+    expect(matches(cn(`Example ${char}`), [{ CN: [{ bmpString: `Example ${char}` }] }])).toBe(true);
+    expect(matches(cn(`Example ${char}`), cn(`EXAMPLE ${char}`))).toBe(false);
+    expect(matches(cn(`Example ${char}`), cn(`Example  ${char}`))).toBe(false);
+    expect(matches(cn(`Example ${char}`), cn("Example"))).toBe(false);
   });
 
   it("ignores the ASN.1 string type", () => {
@@ -66,8 +87,11 @@ describe("Name.matchingKey", () => {
     expect(matches([{ [DC]: ["example"] }], [{ [DC]: ["example "] }])).toBe(false);
   });
 
-  it("compares emailAddress without case", () => {
-    expect(matches([{ E: ["CA@Example.com"] }], [{ E: ["ca@example.com"] }])).toBe(true);
+  it("compares emailAddress without case, but with spaces", () => {
+    expect(matches(email("CA@Example.com"), email("ca@example.com"))).toBe(true);
+    expect(matches(email('"A B"@example.com'), email('"a b"@example.com'))).toBe(true);
+    expect(matches(email('"A B"@example.com'), email('"A  B"@example.com'))).toBe(false);
+    expect(matches(email("ca@example.com"), email("ca@example.com "))).toBe(false);
   });
 
   it("compares other attribute types and undecoded values exactly", () => {
