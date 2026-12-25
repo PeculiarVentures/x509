@@ -46,6 +46,17 @@ describe("Name.matchingKey", () => {
   });
 
   it.each([
+    ["\u{2f868}", "\u{2136a}", "\u36fc"],
+    ["\u{2f874}", "\u5f33", "\u5f53"],
+    ["\u{2f91f}", "\u43ab", "\u{243ab}"],
+    ["\u{2f95f}", "\u7aae", "\u7aee"],
+    ["\u{2f9bf}", "\u4d57", "\u45d7"],
+  ])("normalizes %s as in Unicode 3.2, not as corrected in Unicode 4.0", (char, original, corrected) => {
+    expect(matches(cn(char), cn(original))).toBe(true);
+    expect(matches(cn(char), cn(corrected))).toBe(false);
+  });
+
+  it.each([
     ["an unassigned code point (U+20BF, added in Unicode 10)", "\u20bf"],
     ["a letter that is newer than Unicode 3.2 (U+1E9E)", "\u1e9e"],
     ["a private use code point", "\ue000"],

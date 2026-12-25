@@ -36,6 +36,16 @@ const MAPPED_TO_NOTHING =
   // oxlint-disable-next-line no-control-regex, no-misleading-character-class
   /[\0-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f\u00ad\u034f\u06dd\u070f\u1806\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2063\u206a-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffc\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu;
 
+// The RFC uses NFKC of Unicode 3.2. Later versions corrected the decomposition of five characters (Unicode corrigendum #4),
+// so they are mapped before the normalization, as UAX #15 section 11.3 recommends.
+const UNICODE_3_2_DECOMPOSITIONS: ReadonlyMap<string, string> = new Map([
+  ["\u{2f868}", "\u{2136a}"],
+  ["\u{2f874}", "\u5f33"],
+  ["\u{2f91f}", "\u43ab"],
+  ["\u{2f95f}", "\u7aae"],
+  ["\u{2f9bf}", "\u4d57"],
+]);
+
 let caseFolding: Map<string, string> | undefined;
 
 /** Folds case by RFC 3454 table B.2, which is meant to be applied before the normalization to NFKC. */
@@ -71,6 +81,7 @@ function prepareCaseIgnoreString(value: string): string | undefined {
 
   // Insignificant spaces (section 2.6.1): one between words, none at the ends
   return foldCase(text)
+    .replace(/[\u{2f868}\u{2f874}\u{2f91f}\u{2f95f}\u{2f9bf}]/gu, (char) => UNICODE_3_2_DECOMPOSITIONS.get(char)!)
     .normalize("NFKC")
     .replace(SPACES, (spaces, offset: number, all: string) => (offset === 0 || offset + spaces.length === all.length ? "" : " "));
 }
