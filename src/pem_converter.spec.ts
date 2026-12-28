@@ -193,6 +193,112 @@ describe("PEM", () => {
     });
   });
 
+  describe("block recognition", () => {
+    const data = "AQID";
+    const block = (label: string, payload = data) => [`-----BEGIN ${label}-----`, payload, `-----END ${label}-----`].join("\n");
+
+    it.each(["A", "A/B", "FOO-BAR", "PRIVACY-ENHANCED MESSAGE"])("recognizes the existing label syntax: %s", (label) => {
+      const pem = block(label);
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      expect(src.PemConverter.decodeWithHeaders(pem)).toEqual([{ type: label, headers: [], rawData: toArrayBuffer(Uint8Array.of(1, 2, 3)) }]);
+    });
+
+    it("preserves folded and repeated headers without a blank separator", () => {
+      const pem = ["-----BEGIN A-----", "Key: first", "  continuation", "Key: second", data, "-----END A-----"].join("\n");
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      const [decoded] = src.PemConverter.decodeWithHeaders(pem);
+      expect(decoded.headers).toEqual([
+        { key: "Key", value: "firstcontinuation" },
+        { key: "Key", value: "second" },
+      ]);
+      expect(base64.encode(decoded.rawData)).toBe(data);
+    });
+
+    it("preserves the order of complete blocks around malformed blocks", () => {
+      const pem = [block("A"), "-----BEGIN BROKEN-----", data, "-----END DIFFERENT-----", block("B", "BAUG")].join("\n");
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      expect(src.PemConverter.decodeWithHeaders(pem).map((entry) => entry.type)).toEqual(["A", "B"]);
+      expect(base64.encode(src.PemConverter.decodeFirst(pem))).toBe(data);
+    });
+
+    it("recognizes boundaries with surrounding text or adjacent blocks", () => {
+      const pem = `prefix: ${block("A")}${block("B")} trailing text`;
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      expect(src.PemConverter.decodeWithHeaders(pem).map((entry) => entry.type)).toEqual(["A", "B"]);
+
+      const withPrefixMarker = `-----BEGIN example: ${block("A")}`;
+      expect(src.PemConverter.decodeWithHeaders(withPrefixMarker).map((entry) => entry.type)).toEqual(["A"]);
+    });
+
+    it.each([
+      "-----BEGIN A-----\nAQID\n-----END B-----",
+      "-----BEGIN A----- AQID -----END A-----",
+      "-----BEGIN A-----\n AQID\n-----END A-----",
+      "-----BEGIN A-----\n-----END A-----",
+      "-----BEGIN A-----\nAQID",
+    ])("does not recognize an incomplete or invalid block", (pem) => {
+      expect(src.PemConverter.isPem(pem)).toBe(false);
+      expect(src.PemConverter.decodeWithHeaders(pem)).toEqual([]);
+      expect(() => src.PemConverter.decodeFirst(pem)).toThrow(RangeError);
+    });
+
+    it("recognizes the structure without validating or decoding Base64", () => {
+      const pem = ["-----BEGIN A-----", "A", "-----END A-----"].join("\n");
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      expect(() => src.PemConverter.decode(pem)).toThrow(TypeError);
+    });
+
+    it.each([
+      ["repeated BEGIN markers on one line", `${"-----BEGIN A".repeat(10_000)}-----\nAQID\n-----END ${"-----BEGIN A".repeat(10_000)}B-----`],
+      ["header lines that also read as continuations", `-----BEGIN A-----\n${" a: b\n".repeat(29)}!\n`],
+    ])(
+      "rejects adversarial input quickly: %s",
+      (_name, pem) => {
+        expect(src.PemConverter.isPem(pem)).toBe(false);
+      },
+      1_000,
+    );
+
+    it("ignores a mismatched boundary after marker-like prefix text", () => {
+      const pem = ["-----BEGIN example: -----BEGIN A-----", data, "-----END AB-----", block("B")].join("\n");
+      expect(src.PemConverter.decodeWithHeaders(pem).map((entry) => entry.type)).toEqual(["B"]);
+    });
+
+    it.each(["Comment:", "Comment: ", "Comment:value", " continuation"])("rejects a malformed initial header: %s", (header) => {
+      const pem = ["-----BEGIN A-----", header, data, "-----END A-----"].join("\n");
+      expect(src.PemConverter.isPem(pem)).toBe(false);
+      expect(src.PemConverter.decodeWithHeaders(pem)).toEqual([]);
+    });
+
+    it("does not decode a boundary-like value in a header as a second block", () => {
+      const pem = ["-----BEGIN A-----", "Comment: -----BEGIN A-----", data, "-----END A-----"].join("\n");
+      const decoded = src.PemConverter.decodeWithHeaders(pem);
+      expect(decoded).toEqual([{ type: "A", headers: [{ key: "Comment", value: "-----BEGIN A-----" }], rawData: toArrayBuffer(Uint8Array.of(1, 2, 3)) }]);
+    });
+
+    it("does not reuse boundary-like text in a preceding END label", () => {
+      const label = "ARCHIVE -----BEGIN A";
+      const pem = [block(label), data, "-----END A-----", block("B")].join("\n");
+      expect(src.PemConverter.decodeWithHeaders(pem).map((entry) => entry.type)).toEqual([label, "B"]);
+    });
+
+    it("round-trips a large valid PEM payload", () => {
+      const bytes = new Uint8Array(6 * 1024 * 1024).fill(0xa5);
+      const pem = src.PemConverter.encode(bytes, "DATA");
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      const decoded = new Uint8Array(src.PemConverter.decodeFirst(pem));
+      expect(decoded.byteLength).toBe(bytes.byteLength);
+      expect(decoded.every((value) => value === 0xa5)).toBe(true);
+    });
+
+    it("reads a large bundle in source order", () => {
+      const labels = Array.from({ length: 1000 }, (_, i) => `DATA ${i}`);
+      const pem = labels.map((label) => block(label)).join("\r\n");
+      expect(src.PemConverter.isPem(pem)).toBe(true);
+      expect(src.PemConverter.decodeWithHeaders(pem).map((entry) => entry.type)).toEqual(labels);
+    });
+  });
+
   describe("encode", () => {
     const tests: {
       name: string;

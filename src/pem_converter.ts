@@ -1,17 +1,139 @@
 import { base64, isBufferSource, toArrayBuffer } from "@peculiar/utils";
 
-const rPaddingTag = "-{5}";
-const rEolChars = "\\n";
-const rNameTag = `[^${rEolChars}]+`;
-const rBeginTag = `${rPaddingTag}BEGIN (${rNameTag}(?=${rPaddingTag}))${rPaddingTag}`;
-const rEndTag = `${rPaddingTag}END \\1${rPaddingTag}`;
-const rEolGroup = "\\n";
-const rHeaderKey = `[^:${rEolChars}]+`;
-const rHeaderValue = `(?:[^${rEolChars}]+${rEolGroup}(?: +[^${rEolChars}]+${rEolGroup})*)`;
-const rBase64Chars = "[a-zA-Z0-9=+/]+";
-const rBase64 = `(?:${rBase64Chars}${rEolGroup})+`;
-const rPem = `${rBeginTag}${rEolGroup}(?:((?:${rHeaderKey}: ${rHeaderValue})+))?${rEolGroup}?(${rBase64})${rEndTag}`;
-const rEolPattern = new RegExp(`[${rEolChars}]+`, "g");
+const PEM_PADDING = "-----";
+const PEM_BEGIN = `${PEM_PADDING}BEGIN `;
+const PEM_END = `${PEM_PADDING}END `;
+
+interface PemBodyRange {
+  start: number;
+  end: number;
+}
+
+interface PemBoundary {
+  type: string;
+  offset: number;
+}
+
+interface PemRange extends PemBoundary {
+  begin: number;
+  body: PemBodyRange;
+}
+
+/**
+ * Matches a BEGIN boundary to its END boundary. BEGIN must end the line,
+ * whereas END may have trailing text, as in the existing PEM format.
+ */
+function matchBoundary(begin: string, end: string, minOffset = 0): PemBoundary | undefined {
+  if (!begin.endsWith(PEM_PADDING) || !end.startsWith(PEM_END)) {
+    return;
+  }
+
+  const limit = begin.length - PEM_PADDING.length;
+  const first = begin.indexOf(PEM_BEGIN, minOffset);
+  if (first < 0 || first + PEM_BEGIN.length >= limit) {
+    return;
+  }
+
+  const type = begin.slice(first + PEM_BEGIN.length, limit);
+  if (end.startsWith(type + PEM_PADDING, PEM_END.length)) {
+    return { type, offset: first };
+  }
+
+  // A line may contain more than one BEGIN marker. Match suffixes of that
+  // line against the END label in linear time rather than retrying each
+  // possible label independently.
+  if (begin.indexOf(PEM_BEGIN, first + PEM_BEGIN.length) < 0) {
+    return;
+  }
+
+  const maxLength = Math.min(type.length - 1, end.length - PEM_END.length - PEM_PADDING.length);
+  if (maxLength <= 0) {
+    return;
+  }
+
+  const expected = end.slice(PEM_END.length, PEM_END.length + maxLength);
+  const prefixes = new Uint32Array(expected.length);
+  for (let i = 1, length = 0; i < expected.length; i++) {
+    while (length && expected[i] !== expected[length]) {
+      length = prefixes[length - 1];
+    }
+    if (expected[i] === expected[length]) {
+      length++;
+    }
+    prefixes[i] = length;
+  }
+
+  let length = 0;
+  for (let i = first + PEM_BEGIN.length; i < limit; i++) {
+    while (length && (length === expected.length || begin[i] !== expected[length])) {
+      length = prefixes[length - 1];
+    }
+    if (begin[i] === expected[length]) {
+      length++;
+    }
+  }
+
+  // Longest matching suffix first gives the leftmost matching BEGIN.
+  while (length) {
+    const offset = limit - length - PEM_BEGIN.length;
+    if (offset >= minOffset && begin.startsWith(PEM_BEGIN, offset) && end.startsWith(PEM_PADDING, PEM_END.length + length)) {
+      return { type: begin.slice(limit - length, limit), offset };
+    }
+    length = prefixes[length - 1];
+  }
+}
+
+function isHeader(line: string): boolean {
+  const colon = line.indexOf(":");
+  return colon > 0 && colon + 2 < line.length && line[colon + 1] === " ";
+}
+
+/**
+ * Finds syntactically complete blocks without decoding their payloads.
+ * Scan backwards so each line contributes to at most one body/header run;
+ * incomplete or overlapping BEGIN markers never cause a rescan of a body.
+ */
+function scanPem(lines: string[], firstOnly = false): PemRange[] {
+  const ranges: PemRange[] = [];
+  // The three ranges below describe valid suffixes starting at the next line.
+  let payload: PemBodyRange | undefined;
+  let headerTail: PemBodyRange | undefined;
+  let content: PemBodyRange | undefined;
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (content) {
+      const boundary = matchBoundary(line, lines[content.end]);
+      if (boundary) {
+        ranges.push({ ...boundary, begin: i, body: content });
+        if (firstOnly) {
+          return ranges;
+        }
+      }
+    }
+
+    if (line.length && !/[^a-zA-Z0-9=+/]/.test(line)) {
+      const end = payload?.end ?? (lines[i + 1]?.startsWith(PEM_END) ? i + 1 : undefined);
+      payload = end === undefined ? undefined : { start: i, end };
+      content = headerTail = payload;
+    } else {
+      if (!line.length) {
+        // Exactly one optional blank line separates headers and payload.
+        content = headerTail = payload;
+      } else if (isHeader(line)) {
+        content = headerTail;
+      } else if (line.length > 1 && line[0] === " ") {
+        // Continuations are valid only after a header, not after BEGIN.
+        content = undefined;
+      } else {
+        content = headerTail = undefined;
+      }
+      payload = undefined;
+    }
+  }
+
+  return ranges.reverse();
+}
 
 export interface PemHeader {
   key: string;
@@ -52,58 +174,63 @@ export class PemConverter {
   public static PrivateKeyTag = "PRIVATE KEY";
 
   public static isPem(data: any): data is string {
-    return typeof data === "string" && new RegExp(rPem, "g").test(data.replace(/\r/g, ""));
+    return typeof data === "string" && scanPem(data.replace(/\r/g, "").split("\n"), true).length > 0;
   }
 
   public static decodeWithHeaders(pem: string): PemStruct[] {
-    pem = pem.replace(/\r/g, ""); // CRLF -> LF
-    const pattern = new RegExp(rPem, "g");
-
+    const lines = pem.replace(/\r/g, "").split("\n");
     const res: PemStruct[] = [];
 
-    let matches: RegExpExecArray | null = null;
-    // eslint-disable-next-line no-cond-assign
-    while ((matches = pattern.exec(pem))) {
-      // prepare pem encoded message
-      const base64Text = matches[3].replace(rEolPattern, "");
+    let previousEnd = -1;
+    let previousEndOffset = 0;
+    for (const range of scanPem(lines)) {
+      if (range.begin < previousEnd) {
+        continue;
+      }
+      // The preceding END can share a line with the next BEGIN.
+      const boundary = range.begin === previousEnd && range.offset < previousEndOffset ? matchBoundary(lines[range.begin], lines[range.body.end], previousEndOffset) : range;
+      if (!boundary) {
+        continue;
+      }
 
       const pemStruct: PemStruct = {
-        type: matches[1],
+        type: boundary.type,
         headers: [],
-        rawData: toArrayBuffer(base64.decode(base64Text)),
+        rawData: toArrayBuffer(base64.decode(lines.slice(range.body.start, range.body.end).join(""))),
       };
 
-      // read headers
-      const headersString = matches[2];
-      if (headersString) {
-        const headers = headersString.split(new RegExp(rEolGroup, "g"));
-        let lastHeader: PemHeader | null = null;
-        for (const header of headers) {
-          const [key, value] = header.split(/:(.*)/);
-          if (value === undefined) {
-            // value
-            if (!lastHeader) {
-              throw new Error("Cannot parse PEM string. Incorrect header value");
-            }
-            lastHeader.value += key.trim();
-          } else {
-            // key and value
-            if (lastHeader) {
-              pemStruct.headers.push(lastHeader);
-            }
-            lastHeader = {
-              key,
-              value: value.trim(),
-            };
-          }
-        }
-        // add last header
+      let lastHeader: PemHeader | null = null;
+      const valueParts: string[] = [];
+      function finishHeader() {
         if (lastHeader) {
+          lastHeader.value = valueParts.join("");
           pemStruct.headers.push(lastHeader);
+          valueParts.length = 0;
         }
       }
 
+      for (let i = range.begin + 1; i < range.body.start; i++) {
+        const header = lines[i];
+        if (!header) {
+          continue;
+        }
+        const [key, value] = header.split(/:(.*)/);
+        if (value === undefined) {
+          if (!lastHeader) {
+            throw new Error("Cannot parse PEM string. Incorrect header value");
+          }
+          valueParts.push(key.trim());
+        } else {
+          finishHeader();
+          lastHeader = { key, value: "" };
+          valueParts.push(value.trim());
+        }
+      }
+      finishHeader();
+
       res.push(pemStruct);
+      previousEnd = range.body.end;
+      previousEndOffset = PEM_END.length + boundary.type.length + PEM_PADDING.length;
     }
 
     return res;
