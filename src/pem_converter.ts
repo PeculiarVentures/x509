@@ -172,6 +172,8 @@ export class PemConverter {
   public static CertificateRequestTag = "CERTIFICATE REQUEST";
   public static PublicKeyTag = "PUBLIC KEY";
   public static PrivateKeyTag = "PRIVATE KEY";
+  public static OcspRequestTag = "OCSP REQUEST";
+  public static OcspResponseTag = "OCSP RESPONSE";
 
   public static isPem(data: any): data is string {
     return typeof data === "string" && scanPem(data.replace(/\r/g, "").split("\n"), true).length > 0;
