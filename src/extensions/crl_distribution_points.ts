@@ -88,7 +88,7 @@ export class CRLDistributionPointsExtension extends Extension {
    */
   private nameToString(name: asn1X509.GeneralName): string {
     try {
-      return new GeneralName(name, this.parseOptions).toString();
+      return new GeneralName(name, this.parseOptions ?? {}).toString();
     } catch {
       return hex.encode(AsnConvert.serialize(name));
     }
