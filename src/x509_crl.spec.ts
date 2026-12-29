@@ -183,8 +183,13 @@ describe("X509Crl", () => {
 
   it("should construct from PEM", () => {
     const pem = crl.toString("pem");
+    expect(pem).toMatch(/^-----BEGIN X509 CRL-----\n[^-]+\n-----END X509 CRL-----$/);
     const crlFromPem = new x509.X509Crl(pem);
     expect(crlFromPem.issuer).toBe(crl.issuer);
+
+    // Earlier versions wrote the "CRL" label
+    const crlFromOldPem = new x509.X509Crl(pem.replaceAll("X509 CRL", "CRL"));
+    expect(crlFromOldPem.equal(crl)).toBe(true);
   });
 
   it("should throw on creation with invalid args", () => {

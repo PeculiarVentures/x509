@@ -168,7 +168,7 @@ export type PemStructEncodeParams = AtLeast<PemStruct, "type" | "rawData">;
  */
 export class PemConverter {
   public static CertificateTag = "CERTIFICATE";
-  public static CrlTag = "CRL";
+  public static CrlTag = "X509 CRL";
   public static CertificateRequestTag = "CERTIFICATE REQUEST";
   public static PublicKeyTag = "PUBLIC KEY";
   public static PrivateKeyTag = "PRIVATE KEY";
