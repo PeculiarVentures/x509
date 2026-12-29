@@ -1,5 +1,6 @@
-import type { AttributeTypeAndValue, Name as AsnName } from "@peculiar/asn1-x509";
-import { hex } from "@peculiar/utils";
+import { AsnConvert } from "@peculiar/asn1-schema";
+import { AttributeValue, type AttributeTypeAndValue, type Name as AsnName } from "@peculiar/asn1-x509";
+import { equal, hex } from "@peculiar/utils";
 import { CASE_FOLDING_RANGES, CASE_FOLDING_STRINGS, PROHIBITED, SPACES } from "./stringprep_tables";
 
 const ID_DOMAIN_COMPONENT = "0.9.2342.19200300.100.1.25";
@@ -86,12 +87,34 @@ function prepareCaseIgnoreString(value: string): string | undefined {
     .replace(SPACES, (spaces, offset: number, all: string) => (offset === 0 || offset + spaces.length === all.length ? "" : " "));
 }
 
-function getAttributeKey({ type, value }: AttributeTypeAndValue): string {
-  if (value.anyValue) {
-    return JSON.stringify([type, "any", hex.encode(value.anyValue)]);
+/**
+ * Decodes an AttributeValue stored in `anyValue` when the bytes are a single DER-encoded string value.
+ * Returns the input unchanged otherwise.
+ */
+export function decodeAttributeValue(value: AttributeValue): AttributeValue {
+  if (!value.anyValue) {
+    return value;
   }
 
-  const text = value.toString();
+  try {
+    const decoded = AsnConvert.parse(value.anyValue, AttributeValue);
+    if (decoded.anyValue !== undefined || !equal(AsnConvert.serialize(decoded), value.anyValue)) {
+      return value;
+    }
+
+    return decoded;
+  } catch {
+    return value;
+  }
+}
+
+function getAttributeKey({ type, value }: AttributeTypeAndValue): string {
+  const decoded = decodeAttributeValue(value);
+  if (decoded.anyValue) {
+    return JSON.stringify([type, "any", hex.encode(decoded.anyValue)]);
+  }
+
+  const text = decoded.toString();
   if (type === ID_DOMAIN_COMPONENT || type === ID_EMAIL_ADDRESS) {
     // RFC 5280 section 7.3 and pkcs9CaseIgnoreMatch of RFC 2985: only the case of ASCII letters is ignored
     return JSON.stringify([type, "ascii", text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())]);
