@@ -1,3 +1,4 @@
+import { id_ce_basicConstraints, id_ce_keyUsage } from "@peculiar/asn1-x509";
 import { describe, it, expect, expectTypeOf, beforeAll, afterEach, vi } from "vitest";
 import * as x509 from "./index";
 
@@ -456,6 +457,92 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     });
     builder.certificates.push(issuer);
     expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root }))).toEqual(ids([leaf, issuer, root]));
+  });
+
+  it.each([
+    ["Basic Constraints cA=false", new x509.BasicConstraintsExtension(false)],
+    ["Key Usage without keyCertSign", new x509.KeyUsagesExtension(x509.KeyUsageFlags.digitalSignature)],
+  ])("skips an issuer with %s only when requested", async (_label, extension) => {
+    const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [extension]);
+    const builder = new x509.X509ChainBuilder({ certificates: [candidate] });
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root }))).toEqual(ids([leaf, candidate, root]));
+
+    const verify = vi.spyOn(leaf, "verify");
+    const params = { trustAnchors: root, checkIssuerConstraints: true };
+    const pending = builder.buildToAnchor(leaf, params);
+    params.checkIssuerConstraints = false;
+    await expect(pending).rejects.toMatchObject({
+      code: "NO_PATH",
+      rejections: [{ certificate: leaf, candidate, reason: "VERIFICATION_ERROR", cause: expect.any(Error) }],
+    });
+    expect(verify).not.toHaveBeenCalled();
+    expect(ids(await builder.buildToAnchor(leaf, params))).toEqual(ids([leaf, candidate, root]));
+  });
+
+  it("tries the next same-name issuer when the AKI-matched issuer fails the constraint check", async () => {
+    const suitable = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys });
+    const unsuitable = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.SubjectKeyIdentifierExtension("01"), new x509.BasicConstraintsExtension(false)]);
+    const builder = new x509.X509ChainBuilder({ certificates: [suitable, unsuitable] });
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root }))).toEqual(ids([leaf, unsuitable, root]));
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root, checkIssuerConstraints: true }))).toEqual(ids([leaf, suitable, root]));
+  });
+
+  it("backtracks from a cycle reached after skipping an unsuitable issuer", async () => {
+    const unsuitable = await issue("Issuer", issuerKeys, undefined, [new x509.BasicConstraintsExtension(false)]);
+    const cyclic = await issue("Issuer", issuerKeys, { subject: "Leaf", keys: leafKeys }, [new x509.SubjectKeyIdentifierExtension("01")]);
+    const suitable = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys });
+    const builder = new x509.X509ChainBuilder({ certificates: [suitable, cyclic] });
+    const params = { trustAnchors: [root, unsuitable], checkIssuerConstraints: true };
+    await expect(builder.buildToAnchor(leaf, { ...params, limits: { maxSearchSteps: 3 } })).rejects.toMatchObject({
+      code: "LIMIT_EXCEEDED",
+      rejections: [
+        { certificate: leaf, candidate: unsuitable, reason: "VERIFICATION_ERROR" },
+        { certificate: cyclic, candidate: leaf, reason: "CYCLE" },
+      ],
+    });
+    expect(ids(await builder.buildToAnchor(leaf, params))).toEqual(ids([leaf, suitable, root]));
+  });
+
+  it("checks an anchor used as an issuer and accepts it as the starting certificate", async () => {
+    const anchor = await issue("Root", rootKeys, undefined, [new x509.BasicConstraintsExtension(false)]);
+    const trustAnchor = { ...anchorProtocol(anchor), getExtension: () => null } as unknown as x509.X509Certificate;
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer] });
+    const params = { trustAnchors: trustAnchor, checkIssuerConstraints: true };
+    await expect(builder.buildToAnchor(leaf, params)).rejects.toMatchObject({
+      code: "NO_PATH",
+      rejections: [{ certificate: issuer, candidate: trustAnchor, reason: "VERIFICATION_ERROR", cause: expect.any(Error) }],
+    });
+    expect(ids(await builder.buildToAnchor(anchor, params))).toEqual(ids([anchor]));
+  });
+
+  it("accepts cA=true with keyCertSign without checking path length", async () => {
+    const anchor = await issue("Root", rootKeys, undefined, [new x509.BasicConstraintsExtension(true, 0), new x509.KeyUsagesExtension(x509.KeyUsageFlags.keyCertSign)]);
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer] });
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: anchor, checkIssuerConstraints: true }))).toEqual(ids([leaf, issuer, anchor]));
+  });
+
+  it.each([
+    ["unparseable Basic Constraints", id_ce_basicConstraints, [0x05, 0x00]],
+    ["unparseable Key Usage", id_ce_keyUsage, [0x05, 0x00]],
+    // Bits 0–4 and 57 are set. Conversion to a number rounds 2^57 + 31 to 2^57 + 32, setting bit 5.
+    ["overlong Key Usage without keyCertSign", id_ce_keyUsage, [0x03, 0x09, 0x06, 0xf8, 0, 0, 0, 0, 0, 0, 0x40]],
+  ])("rejects an issuer with %s", async (_label, oid, value) => {
+    const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.Extension(oid, false, new Uint8Array(value))]);
+    const builder = new x509.X509ChainBuilder({ certificates: [candidate] });
+    await expect(builder.buildToAnchor(leaf, { trustAnchors: root, checkIssuerConstraints: true })).rejects.toMatchObject({
+      code: "NO_PATH",
+      rejections: [{ certificate: leaf, candidate, reason: "VERIFICATION_ERROR", cause: expect.any(Error) }],
+    });
+  });
+
+  it("skips an issuer that exceeds the default ASN.1 limits and tries the next one", async () => {
+    // A SEQUENCE of 20,000 NULLs: more nodes than the parser reads by default
+    const value = new Uint8Array([0x30, 0x82, 0x9c, 0x40, ...Array.from({ length: 20_000 }, () => [0x05, 0x00]).flat()]);
+    const oversized = await issue("Issuer", issuerKeys, undefined, [new x509.BasicConstraintsExtension(true), new x509.Extension("1.2.3.4", false, value)]);
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer] });
+    const trustAnchors = [root, oversized];
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors }))).toEqual(ids([leaf, oversized]));
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors, checkIssuerConstraints: true }))).toEqual(ids([leaf, issuer, root]));
   });
 
   it("bounds rejection diagnostics and explicitly reports truncation", async () => {

@@ -34,7 +34,7 @@ To require paths to several roots, make a separate call for each root and the ap
 
 ## Alternative paths and cycles
 
-Issuer names are matched by the rules of [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. So must values with characters that [RFC 4518, section 2.4](https://www.rfc-editor.org/rfc/rfc4518.html#section-2.4) prohibits, among them those that were added after Unicode 3.2. A name match only selects candidates: the signature is always verified.
+Issuer names are matched by the rules of [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. So must values with characters that [RFC 4518, section 2.4](https://www.rfc-editor.org/rfc/rfc4518.html#section-2.4) prohibits, among them those that were added after Unicode 3.2. A name match only selects candidates: every link in a returned path has a verified signature.
 
 The search uses depth-first backtracking. Same-name issuer candidates are ranked as follows:
 
@@ -74,7 +74,7 @@ These limits bound traversal, not input parsing, certificate sizes, or pool prep
 
 The public constructor takes named parameters: `new X509ChainBuildError({ code: "NO_PATH" })`. TypeScript requires `limit` when `code` is `"LIMIT_EXCEEDED"` and rejects a limit for `"NO_PATH"`. Optional `rejections` and `rejectionsTruncated` provide diagnostics; omitted diagnostics default to an empty list and `false`.
 
-`rejections` contains the first 64 events in traversal order. `rejectionsTruncated` indicates that further events were omitted. Reasons are `NO_ISSUER`, `SIGNATURE_INVALID`, `VERIFICATION_ERROR`, `CYCLE`, and `DEPTH`. An exception verifying a particular pair is recorded as `VERIFICATION_ERROR` with its original `cause`; alternative candidates are still tried. `NO_PATH` therefore means no path was confirmed with this provider and these matching rules, not that every cryptographic algorithm is supported.
+`rejections` contains the first 64 events in traversal order. `rejectionsTruncated` indicates that further events were omitted. Reasons are `NO_ISSUER`, `SIGNATURE_INVALID`, `VERIFICATION_ERROR`, `CYCLE`, and `DEPTH`. An exception verifying a particular pair is recorded as `VERIFICATION_ERROR` with its original `cause`; so is, with `checkIssuerConstraints`, an issuer that may not sign certificates, with an `Error` as its `cause`. Alternative candidates are still tried. `NO_PATH` therefore means no path was confirmed with this provider, these options and these matching rules, not that every cryptographic algorithm is supported.
 
 `NO_ISSUER` is recorded only when no issuer candidates match the certificate's issuer name. If candidates exist, their specific rejection events describe why they could not be used; a cycle-only branch records `CYCLE` without an additional `NO_ISSUER` summary. Revisiting a pair can record its rejection again, including when signature verification was cached.
 
@@ -107,6 +107,8 @@ Cancellation is cooperative during preparation and between search operations, in
 
 ## Scope of validation
 
-A successful return confirms a signature-linked path to the explicitly configured anchor. It does **not** validate certificate dates, CA/basic constraints, key usage, name constraints, policies, critical extensions, or revocation. Applications must apply the validation and trust policies they require.
+A successful return confirms a signature-linked path to the explicitly configured anchor. It does **not** validate certificate dates, path length constraints, name constraints, policies, critical extensions, or revocation. Applications must apply the validation and trust policies they require.
+
+By default, whether an issuer may sign certificates isn't checked. With `checkIssuerConstraints: true`, the search skips issuers, anchors included, whose Basic Constraints have `cA=false`, whose Key Usage lacks `keyCertSign`, or that can't be parsed for this check within the default ASN.1 limits. Issuers without these extensions are still used, and a starting certificate that is itself an anchor isn't checked.
 
 **API:** [`X509ChainBuilder`](/x509/docs/api/classes/x509chainbuilder/), [`X509ChainBuildError`](/x509/docs/api/classes/x509chainbuilderror/), [`X509ChainBuildToAnchorParams`](/x509/docs/api/interfaces/x509chainbuildtoanchorparams/)

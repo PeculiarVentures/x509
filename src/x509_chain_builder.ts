@@ -28,6 +28,12 @@ export interface X509ChainBuildToAnchorParams {
   limits?: X509ChainSearchLimits;
   /** Cooperative cancellation, checked during preparation and between search operations. */
   signal?: AbortSignal;
+  /**
+   * Skip issuers, trust anchors included, whose Basic Constraints have cA=false, whose Key Usage lacks keyCertSign,
+   * or that can't be parsed for this check within the default ASN.1 limits. Issuers without these extensions are
+   * still used, and path length constraints aren't checked. Default: false.
+   */
+  checkIssuerConstraints?: boolean;
 }
 
 /** One rejected connection or exhausted certificate encountered during a chain search. */
@@ -38,7 +44,7 @@ export interface X509ChainRejection {
   candidate?: X509Certificate;
   /** Why the connection or branch could not be used. NO_ISSUER means no same-name issuer candidates exist. */
   reason: "NO_ISSUER" | "SIGNATURE_INVALID" | "VERIFICATION_ERROR" | "CYCLE" | "DEPTH";
-  /** Original exception for VERIFICATION_ERROR. An invalid signature alone has no cause. */
+  /** For VERIFICATION_ERROR, the original verification exception or an Error describing an issuer constraint rejection. */
   cause?: unknown;
 }
 
@@ -102,6 +108,30 @@ function getNameKey(certificate: X509Certificate, field: "subject" | "issuer"): 
   return new Name(tbsCertificate[field]).matchingKey;
 }
 
+/** Returns `false` if Basic Constraints or Key Usage is present and rules out signing certificates, or parsing fails. */
+function canSignCertificates(certificate: X509Certificate): boolean {
+  try {
+    // The candidate isn't verified yet, so keep the default ASN.1 limits for the certificate and both values.
+    const { tbsCertificate } = AsnConvert.parse(certificate.rawData, asn1X509.Certificate);
+    for (const { extnID, extnValue } of tbsCertificate.extensions ?? []) {
+      if (extnID === asn1X509.id_ce_basicConstraints) {
+        if (!AsnConvert.parse(extnValue, asn1X509.BasicConstraints).cA) {
+          return false;
+        }
+      } else if (extnID === asn1X509.id_ce_keyUsage) {
+        // keyCertSign is bit 5, counting from the most significant bit. Not toNumber(): it rounds long values.
+        const { value, unusedBits } = AsnConvert.parse(extnValue, asn1X509.KeyUsage);
+        if (value.byteLength * 8 - unusedBits <= 5 || !(new Uint8Array(value)[0] & 0x04)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Represents a chain-building engine for X509Certificate certificates
  * @example
@@ -158,9 +188,10 @@ export class X509ChainBuilder {
    * same-name issuers, with complete DER as the tie-breaker. Identifiers are hints, not hard constraints.
    * Determinism applies to the DER path; DER-identical objects are represented by the first instance added.
    * Subject and issuer names are matched by the rules of RFC 5280 section 7.1.
-   * Does not validate dates, CA constraints, usage, policies, or revocation. Partial paths are never returned.
+   * Does not validate dates, CA constraints, usage, policies, or revocation, except for the issuer checks that
+   * {@link X509ChainBuildToAnchorParams.checkIssuerConstraints} turns on. Partial paths are never returned.
    * @param cert Starting certificate
-   * @param params Trusted endpoints, resource limits, and optional cooperative cancellation
+   * @param params Trusted endpoints and options for issuer constraints, resource limits, and cancellation
    * @param crypto WebCrypto provider. Default is from CryptoProvider
    * @throws {@link X509ChainBuildError} when no confirmed path is found or a limit prevents completion
    * @throws {@link TypeError} for missing, empty, or malformed anchors; {@link RangeError} for invalid limits
@@ -228,6 +259,7 @@ interface ChainSearchNode {
   anchor: boolean;
   aki?: string;
   ski?: string;
+  canSignCertificates?: boolean;
 }
 
 type ChainVerification = { ok: true } | { ok: false; reason: "SIGNATURE_INVALID" | "VERIFICATION_ERROR"; cause?: unknown };
@@ -285,6 +317,7 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
   }
 
   const signal = params.signal;
+  const checkIssuerConstraints = params.checkIssuerConstraints ?? false;
   let work = 0;
   const checkpoint = async () => {
     signal?.throwIfAborted();
@@ -420,6 +453,10 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
     const event = { certificate: current.node.certificate, candidate: issuer.certificate };
     if (active.has(issuer)) {
       reject({ ...event, reason: "CYCLE" });
+      continue;
+    }
+    if (checkIssuerConstraints && !(issuer.canSignCertificates ??= canSignCertificates(issuer.certificate))) {
+      reject({ ...event, reason: "VERIFICATION_ERROR", cause: new Error("Candidate issuer does not satisfy Basic Constraints or Key Usage requirements.") });
       continue;
     }
     const result = await verify(current.node, issuer);
