@@ -282,7 +282,7 @@ export class X509Crl extends PemData<CertificateList> {
         // X509Certificate
         keyAlgorithm = {
           ...paramsKey.publicKey.algorithm,
-          ...paramsKey.signatureAlgorithm,
+          ...this.signatureAlgorithm,
         };
         publicKey = await paramsKey.publicKey.export(keyAlgorithm, ["verify"]);
       } else if (paramsKey instanceof PublicKey) {

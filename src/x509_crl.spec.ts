@@ -116,6 +116,44 @@ describe("X509Crl", () => {
     expect(ok).toBe(true);
   });
 
+  it.each([
+    { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" },
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      hash: "SHA-512",
+      publicExponent: new Uint8Array([1, 0, 1]),
+      modulusLength: 2048,
+    },
+  ])("should verify signature with X509Certificate signed by another algorithm ($name)", async (caAlg) => {
+    const rootAlg = {
+      name: "RSASSA-PKCS1-v1_5",
+      hash: "SHA-256",
+      publicExponent: new Uint8Array([1, 0, 1]),
+      modulusLength: 2048,
+    };
+    const rootKeys = await crypto.subtle.generateKey(rootAlg, true, ["sign", "verify"]);
+    const caKeys = (await crypto.subtle.generateKey(caAlg, true, ["sign", "verify"])) as CryptoKeyPair;
+    const cert = await x509.X509CertificateGenerator.create({
+      subject: issuerName,
+      issuer: "CN=Root",
+      publicKey: caKeys.publicKey,
+      signingKey: rootKeys.privateKey,
+      signingAlgorithm: rootAlg,
+      notBefore: thisUpdate,
+      notAfter: nextUpdate,
+    });
+    const caCrl = await x509.X509CrlGenerator.create({
+      issuer: issuerName,
+      thisUpdate,
+      nextUpdate,
+      signingAlgorithm: caAlg,
+      signingKey: caKeys.privateKey,
+    });
+
+    expect(await caCrl.verify({ publicKey: cert })).toBe(true);
+    expect(await crl.verify({ publicKey: cert })).toBe(false);
+  });
+
   it("should fail verification with wrong key", async () => {
     const newKeys = await crypto.subtle.generateKey(alg, true, ["sign", "verify"]);
     const ok = await crl.verify({ publicKey: newKeys.publicKey });
