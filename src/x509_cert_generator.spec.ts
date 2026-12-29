@@ -367,6 +367,17 @@ describe("crypto", () => {
       expect(ok).toBe(true);
     });
 
+    it.each(["brainpoolP160r1", "brainpoolP256r1", "brainpoolP384t1", "brainpoolP512r1"])("self-signed certificate with %s", async (namedCurve) => {
+      const alg = { name: "ECDSA", namedCurve, hash: "SHA-256" };
+      const keys = await crypto.subtle.generateKey(alg, false, ["sign", "verify"]);
+      const cert = await x509.X509CertificateGenerator.createSelfSigned({
+        signingAlgorithm: alg,
+        keys,
+      });
+
+      expect(await cert.verify({ signatureOnly: true })).toBe(true);
+    });
+
     it("generate ca and user certificate", async () => {
       const alg: EcdsaParams & EcKeyGenParams = {
         name: "ECDSA",

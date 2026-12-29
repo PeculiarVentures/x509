@@ -62,3 +62,7 @@ AsnEcSignatureFormatter.namedCurveSize.set("P-256", 32);
 AsnEcSignatureFormatter.namedCurveSize.set("K-256", 32);
 AsnEcSignatureFormatter.namedCurveSize.set("P-384", 48);
 AsnEcSignatureFormatter.namedCurveSize.set("P-521", 66);
+for (const bits of [160, 192, 224, 256, 320, 384, 512]) {
+  AsnEcSignatureFormatter.namedCurveSize.set(`brainpoolP${bits}r1`, bits / 8);
+  AsnEcSignatureFormatter.namedCurveSize.set(`brainpoolP${bits}t1`, bits / 8);
+}
