@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
 import { hex } from "@peculiar/utils";
 import type { CertificateIdentifier, JsonGeneralNames } from "../index";
 import { AuthorityInfoAccessExtension, AuthorityKeyIdentifierExtension, CRLDistributionPointsExtension, GeneralName, IssuerAlternativeNameExtension, cryptoProvider } from "../index";
 import { PublicKey } from "../public_key";
+import { selfProducedParseOptions } from "../utils";
 
 describe("Extensions", () => {
   describe("CRLDistributionPointsExtension", () => {
@@ -30,6 +31,29 @@ describe("Extensions", () => {
         ]);
         expect(ext.toString("text")).toBe(["CRL Distribution Points:", "  Distribution Point:", "    URL: http://example.com/crl", "    CRL Issuer: DN: CN=CRL Issuer"].join("\n"));
       });
+
+      it.each([{ label: "default" }, { label: "explicit", options: { berOptions: { maxDepth: 64 } } }, { label: "self-produced", options: selfProducedParseOptions }])(
+        "should preserve the $label parse options when formatting names",
+        ({ label, options }) => {
+          const name = AsnConvert.parse(new GeneralName("upn", "alice@example.com").rawData, asn1X509.GeneralName);
+          const created = new CRLDistributionPointsExtension([
+            new asn1X509.DistributionPoint({
+              distributionPoint: new asn1X509.DistributionPointName({ fullName: [name] }),
+              cRLIssuer: [name],
+            }),
+          ]);
+          const ext = label === "self-produced" ? created : new CRLDistributionPointsExtension(created.rawData, options);
+          const parse = vi.spyOn(AsnConvert, "parse");
+          try {
+            expect(ext.toString("text")).toBe(["CRL Distribution Points:", "  Distribution Point:", "    UPN: alice@example.com", "    CRL Issuer: UPN: alice@example.com"].join("\n"));
+            expect(parse).toHaveBeenCalledTimes(2);
+            expect(parse).toHaveBeenNthCalledWith(1, expect.any(ArrayBuffer), asn1X509.DirectoryString, options ?? {});
+            expect(parse).toHaveBeenNthCalledWith(2, expect.any(ArrayBuffer), asn1X509.DirectoryString, options ?? {});
+          } finally {
+            parse.mockRestore();
+          }
+        },
+      );
 
       it("should print a name that GeneralName does not support as hex", () => {
         // An otherName that is neither a GUID nor a UPN
