@@ -7,7 +7,7 @@ import { ExtensionFactory } from "./extensions/extension_factory";
 import { Name } from "./name";
 import { cryptoProvider } from "./provider";
 import type { ParseOptions } from "./types";
-import { getCertificateChainData, X509Certificate } from "./x509_cert";
+import { getCertificateChainData, isCertificate, X509Certificate } from "./x509_cert";
 import { X509Certificates } from "./x509_certs";
 
 export interface X509ChainBuilderParams {
@@ -442,7 +442,7 @@ async function chargeInputs(cert: X509Certificate, certificates: readonly X509Ce
       await pause;
       signal?.throwIfAborted();
     }
-    if (!isChainCertificate(anchor)) {
+    if (!isCertificate(anchor)) {
       throw new TypeError(`trustAnchors[${index}] must be an X509Certificate.`);
     }
     const rawData = anchor.rawData;
@@ -637,32 +637,6 @@ async function indexIssuerKeyIds(group: ChainSubjectGroup, context: ChainBuildCo
     }
   }
   return { byKeyId, unidentified, identified };
-}
-
-function isChainCertificate(value: unknown): value is X509Certificate {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  // Check the public protocol, not constructor identity: another package copy can supply certificates too.
-  const certificate = value as Partial<X509Certificate>;
-  const hasMember = (name: keyof X509Certificate, accepts: (member: unknown) => boolean) => {
-    for (let owner: object | null = value; owner; owner = Object.getPrototypeOf(owner)) {
-      const descriptor = Object.getOwnPropertyDescriptor(owner, name);
-      if (descriptor) {
-        // Real certificate accessors are lazy; reading an algorithm here would require support for it.
-        return typeof descriptor.get === "function" || ("value" in descriptor && accepts(descriptor.value));
-      }
-    }
-    return false;
-  };
-  return (
-    typeof certificate.getExtension === "function" &&
-    typeof certificate.verify === "function" &&
-    hasMember("subject", (member) => typeof member === "string") &&
-    hasMember("issuer", (member) => typeof member === "string") &&
-    hasMember("publicKey", (member) => !!member && typeof member === "object" && "export" in member && typeof member.export === "function") &&
-    hasMember("signatureAlgorithm", (member) => !!member && typeof member === "object")
-  );
 }
 
 async function verifyConnection(child: X509Certificate, issuer: X509Certificate, crypto: Crypto, signal?: AbortSignal): Promise<ChainVerification> {

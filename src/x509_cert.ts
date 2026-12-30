@@ -489,3 +489,30 @@ export class X509Certificate extends PemData<Certificate> implements IPublicKeyC
     return obj;
   }
 }
+
+/** Internal check for a certificate from this or another copy of the package. */
+export function isCertificate(value: unknown): value is X509Certificate {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  // Check the public protocol, not constructor identity: another package copy can supply certificates too.
+  const certificate = value as Partial<X509Certificate>;
+  const hasMember = (name: keyof X509Certificate, accepts: (member: unknown) => boolean) => {
+    for (let owner: object | null = value; owner; owner = Object.getPrototypeOf(owner)) {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+      if (descriptor) {
+        // Real certificate accessors are lazy; reading an algorithm here would require support for it.
+        return typeof descriptor.get === "function" || ("value" in descriptor && accepts(descriptor.value));
+      }
+    }
+    return false;
+  };
+  return (
+    typeof certificate.getExtension === "function" &&
+    typeof certificate.verify === "function" &&
+    hasMember("subject", (member) => typeof member === "string") &&
+    hasMember("issuer", (member) => typeof member === "string") &&
+    hasMember("publicKey", (member) => !!member && typeof member === "object" && "export" in member && typeof member.export === "function") &&
+    hasMember("signatureAlgorithm", (member) => !!member && typeof member === "object")
+  );
+}

@@ -7,7 +7,7 @@ import type { AsnEncodedType, AsnExportType } from "./pem_data";
 import { PemData } from "./pem_data";
 import type { TextObjectConvertible } from "./text_converter";
 import { OidSerializer, TextConverter, TextObject } from "./text_converter";
-import { X509Certificate } from "./x509_cert";
+import { isCertificate, X509Certificate } from "./x509_cert";
 import type { ParseOptions } from "./types";
 import { assertSingleAsnElement } from "./utils";
 
@@ -47,7 +47,7 @@ export class X509Certificates extends Array<X509Certificate> implements TextObje
 
     if (PemData.isAsnEncoded(param)) {
       this.import(param, options);
-    } else if (param instanceof X509Certificate) {
+    } else if (isCertificate(param)) {
       this.push(param);
     } else if (Array.isArray(param)) {
       for (const item of param) {
