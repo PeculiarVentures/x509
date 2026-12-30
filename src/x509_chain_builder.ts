@@ -1,12 +1,13 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
-import { equal, hex, isBufferSource } from "@peculiar/utils";
+import { hex, isBufferSource } from "@peculiar/utils";
 import type { Extension } from "./extension";
 import type { AuthorityKeyIdentifierExtension, SubjectKeyIdentifierExtension } from "./extensions";
 import { ExtensionFactory } from "./extensions/extension_factory";
 import { Name } from "./name";
 import { cryptoProvider } from "./provider";
 import type { ParseOptions } from "./types";
+import { getCertificateSerialNumber } from "./utils";
 import { getCertificateChainData, X509Certificate } from "./x509_cert";
 import { X509Certificates } from "./x509_certs";
 
@@ -385,7 +386,8 @@ export class X509ChainBuilder {
   }
 
   /**
-   * Follows the first signature-verified issuer at each step in pool order.
+   * Follows the first signature-verified issuer at each step in pool order. If the authority key identifier has no key
+   * identifier but names the issuer certificate by its issuer and serial number, that certificate comes first.
    * Returns the chain found when the current certificate is self-signed or its issuer cannot be found.
    * @param cert Starting certificate
    * @param crypto WebCrypto provider. Default is from CryptoProvider
@@ -509,7 +511,15 @@ async function findIssuer(cert: X509Certificate, certificates: readonly X509Cert
   }
 
   const akiExt = context.getExtension<AuthorityKeyIdentifierExtension>(cert, asn1X509.id_ce_authorityKeyIdentifier);
-  let akiName: ArrayBuffer | undefined;
+  const matchesIssuerIdentifier = akiExt && !akiExt.keyId && akiExt.certId ? getIssuerIdentifierMatcher(cert, context) : undefined;
+  const isIssuer = async (item: X509Certificate): Promise<boolean> => {
+    const limit = context.chargeVerification(cert, item);
+    if (limit) {
+      throw context.limitExceeded(limit);
+    }
+    return (await verifyConnection(cert, item, crypto, signal)).ok;
+  };
+  const others: X509Certificate[] = [];
   for (const item of certificates) {
     const pause = context.checkpoint();
     if (pause) {
@@ -528,22 +538,42 @@ async function findIssuer(cert: X509Certificate, certificates: readonly X509Cert
       if (skiExt && skiExt.keyId !== akiExt.keyId) {
         continue;
       }
-    } else if (akiExt?.certId) {
-      const { wrapper: san } = context.findExtension(item, asn1X509.id_ce_subjectAltName);
-      if (san && (akiExt.certId.serialNumber !== item.serialNumber || !equal((akiName ??= AsnConvert.serialize(akiExt.certId.name)), san.extnValue.buffer))) {
-        continue;
-      }
+    } else if (matchesIssuerIdentifier && !matchesIssuerIdentifier(item)) {
+      // Not a rejection: a renewed issuer certificate can keep the key and have another serial number.
+      others.push(item);
+      continue;
     }
-    const limit = context.chargeVerification(cert, item);
-    if (limit) {
-      throw context.limitExceeded(limit);
+    if (await isIssuer(item)) {
+      return item;
     }
-    if ((await verifyConnection(cert, item, crypto, signal)).ok) {
+  }
+  for (const item of others) {
+    if (await isIssuer(item)) {
       return item;
     }
   }
 
   return null;
+}
+
+/**
+ * Returns a function that checks if a certificate is the one that authorityCertIssuer and authorityCertSerialNumber name.
+ * RFC 5280 section 4.2.1.1: they are the issuer name and the serial number of the issuer's certificate.
+ */
+function getIssuerIdentifierMatcher(cert: X509Certificate, context: ChainBuildContext): ((issuer: X509Certificate) => boolean) | undefined {
+  const { wrapper, parseOptions } = context.findExtension(cert, asn1X509.id_ce_authorityKeyIdentifier);
+  const aki = AsnConvert.parse(wrapper!.extnValue, asn1X509.AuthorityKeyIdentifier, chainExtensionParseOptions(parseOptions));
+  if (!aki.authorityCertIssuer || !aki.authorityCertSerialNumber) {
+    return undefined;
+  }
+  const serialNumber = getCertificateSerialNumber(aki.authorityCertSerialNumber);
+  const nameKeys = new Set<string>();
+  for (const { directoryName } of aki.authorityCertIssuer) {
+    if (directoryName) {
+      nameKeys.add(new Name(directoryName).matchingKey);
+    }
+  }
+  return (issuer) => issuer.serialNumber === serialNumber && nameKeys.has(context.getNameKey(issuer, "issuer"));
 }
 
 interface ChainSearchNode {
