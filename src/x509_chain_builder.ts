@@ -162,7 +162,7 @@ export class X509ChainBuilder {
   }
 
   public async build(cert: X509Certificate, crypto = cryptoProvider.get()) {
-    const chain = new X509Certificates(cert);
+    const chain = new X509Certificates([cert]);
 
     let current: X509Certificate | null = cert;
     // eslint-disable-next-line no-cond-assign
@@ -354,7 +354,7 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
   }
   if (start.anchor) {
     signal?.throwIfAborted();
-    return new X509Certificates(cert);
+    return new X509Certificates([cert]);
   }
   for (const certificate of certificates) {
     await checkpoint();
