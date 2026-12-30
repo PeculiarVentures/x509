@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { base64, base64url, hex } from "@peculiar/utils";
 import * as asn1Schema from "@peculiar/asn1-schema";
 import * as asn1CMS from "@peculiar/asn1-cms";
@@ -47,6 +47,20 @@ describe("crypto", () => {
 
       expect(collection).toHaveLength(1);
       expect(collection[0]).toBe(certificate);
+    });
+
+    it("retains a single certificate from another package copy", async () => {
+      // The static import keeps the first module instance. Reload the package for a distinct certificate constructor.
+      vi.resetModules();
+      const otherCopy = await import("./index");
+      expect(otherCopy.X509Certificate).not.toBe(x509.X509Certificate);
+      const certificate = new otherCopy.X509Certificate(certs[0].rawData);
+
+      const collection = new x509.X509Certificates(certificate);
+
+      expect(collection).toHaveLength(1);
+      expect(collection[0]).toBe(certificate);
+      expect(new x509.X509Certificates(collection.export("raw"))[0].equal(certs[0])).toBe(true);
     });
 
     describe("import/export", () => {
