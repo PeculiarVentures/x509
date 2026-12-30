@@ -41,6 +41,14 @@ describe("crypto", () => {
       );
     });
 
+    it("retains a single certificate passed to the collection constructor", () => {
+      const certificate = certs[0];
+      const collection = new x509.X509Certificates(certificate);
+
+      expect(collection).toHaveLength(1);
+      expect(collection[0]).toBe(certificate);
+    });
+
     describe("import/export", () => {
       it("raw", async () => {
         const raw = await certs.export("raw");
