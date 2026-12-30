@@ -20,7 +20,7 @@ export * from "./pkcs10_cert_req_generator";
 export * from "./provider";
 export * from "./public_key";
 export * from "./types";
-export * from "./x509_cert";
+export { X509Certificate, type X509CertificateVerifyParams } from "./x509_cert";
 export * from "./x509_chain_builder";
 export * from "./x509_cert_generator";
 export * from "./x509_certs";

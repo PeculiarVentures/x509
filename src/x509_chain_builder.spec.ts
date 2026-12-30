@@ -1,4 +1,15 @@
-import { id_ce_basicConstraints, id_ce_keyUsage } from "@peculiar/asn1-x509";
+import { AsnConvert } from "@peculiar/asn1-schema";
+import {
+  Certificate,
+  Extension,
+  GeneralName,
+  GeneralNames,
+  id_ce_authorityKeyIdentifier,
+  id_ce_basicConstraints,
+  id_ce_keyUsage,
+  id_ce_subjectAltName,
+  id_ce_subjectKeyIdentifier,
+} from "@peculiar/asn1-x509";
 import { describe, it, expect, expectTypeOf, beforeAll, afterEach, vi } from "vitest";
 import * as x509 from "./index";
 
@@ -200,7 +211,7 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     const limited = new x509.X509ChainBuildError({ code: "LIMIT_EXCEEDED", limit: "maxDepth", rejections, rejectionsTruncated: true });
     rejections.length = 0;
     expect(limited).toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxDepth", rejectionsTruncated: true });
-    expect(limited.message).toContain("Limit exceeded: maxDepth.");
+    expect(limited.message).toBe("Cannot build a certificate chain to a trusted anchor. Limit exceeded: maxDepth.");
     expect(limited.rejections).toEqual([{ certificate: leaf, candidate: issuer, reason: "DEPTH" }]);
     expect(Object.isFrozen(limited.rejections)).toBe(true);
   });
@@ -389,6 +400,113 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     );
   });
 
+  it.each(["missing", "unreadable"] as const)("ranks %s SKI before a readable mismatch when AKI is usable", async (status) => {
+    const parent = { subject: "Root", keys: rootKeys };
+    const mismatch = await issue("Issuer", issuerKeys, parent, [new x509.SubjectKeyIdentifierExtension("02")]);
+    const extensions: x509.Extension[] = [new x509.BasicConstraintsExtension(true), new x509.KeyUsagesExtension(x509.KeyUsageFlags.keyCertSign)];
+    if (status === "unreadable") {
+      extensions.push(new x509.SubjectKeyIdentifierExtension("03"));
+    }
+    const unidentified = await issue("Issuer", issuerKeys, parent, extensions);
+    expect(mismatch.toString("hex") < unidentified.toString("hex")).toBe(true);
+    const withoutAki = await issue("Leaf", leafKeys, { subject: "Issuer", keys: issuerKeys });
+    const create = x509.ExtensionFactory.create.bind(x509.ExtensionFactory);
+    vi.spyOn(x509.ExtensionFactory, "create").mockImplementation((raw, options) => {
+      const extension = create(raw, options);
+      if (extension instanceof x509.SubjectKeyIdentifierExtension && extension.keyId === "03") {
+        throw new Error("SKI could not be read");
+      }
+      return extension;
+    });
+    const builder = new x509.X509ChainBuilder({ certificates: [unidentified, mismatch] });
+    const params = { trustAnchors: root, limits: { maxSearchSteps: 2 } };
+    expect(ids(await builder.buildToAnchor(leaf, params))).toEqual(ids([leaf, unidentified, root]));
+    expect(ids(await builder.buildToAnchor(withoutAki, params))).toEqual(ids([withoutAki, mismatch, root]));
+  });
+
+  it("decodes only the identifiers needed for an anchored choice", async () => {
+    const preferred = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.SubjectKeyIdentifierExtension("01"), new x509.BasicConstraintsExtension(true)]);
+    const alternate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.SubjectKeyIdentifierExtension("02"), new x509.BasicConstraintsExtension(true)]);
+    const unrelated = await issue("Unrelated", otherKeys, undefined, [new x509.SubjectKeyIdentifierExtension("01")]);
+    const decode = vi.spyOn(x509.ExtensionFactory, "create");
+    const builder = new x509.X509ChainBuilder({ certificates: [preferred, unrelated] });
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root }))).toEqual(ids([leaf, preferred, root]));
+    expect(decode).not.toHaveBeenCalled();
+
+    builder.certificates.push(alternate);
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root }))).toEqual(ids([leaf, preferred, root]));
+    expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier, id_ce_subjectKeyIdentifier, id_ce_subjectKeyIdentifier]);
+    for (const [, options] of decode.mock.calls) {
+      expect(options?.berOptions).toEqual({ maxDepth: 100, maxNodes: 10_000, maxContentLength: 16 * 1024 * 1024, parseEmbedded: false });
+    }
+  });
+
+  it.each(["build", "buildToAnchor"] as const)("reuses the foreign DER parse and name keys during %s", async (method) => {
+    const alternate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.SubjectKeyIdentifierExtension("02")]);
+    const getExtension = vi.fn();
+    const protocol = { ...anchorProtocol(issuer), getExtension };
+    const foreign = protocol as unknown as x509.X509Certificate;
+    const builder = new x509.X509ChainBuilder({ certificates: [alternate, foreign, root] });
+    const localNames = new Set([leaf, alternate, root].flatMap((certificate) => [certificate.subjectName, certificate.issuerName]));
+    const parse = vi.spyOn(AsnConvert, "parse");
+    const matchingKey = vi.spyOn(x509.Name.prototype, "matchingKey", "get");
+
+    const assertCallCounts = async (calls: number) => {
+      const path = method === "build" ? await builder.build(leaf, crypto) : await builder.buildToAnchor(leaf, { trustAnchors: root }, crypto);
+      expect(ids(path)).toEqual(ids([leaf, issuer, root]));
+      expect(path[1]).toBe(foreign);
+      expect(parse.mock.calls.filter(([raw, schema]) => raw === protocol.rawData && schema === Certificate)).toHaveLength(calls);
+      expect(matchingKey.mock.contexts.filter((name) => !localNames.has(name as x509.Name))).toHaveLength(2 * calls);
+    };
+    await assertCallCounts(1);
+    await assertCallCounts(2);
+    expect(getExtension).not.toHaveBeenCalled();
+  });
+
+  it.each(["build", "buildToAnchor"] as const)("skips an unreadable foreign pool candidate during %s", async (method) => {
+    const rawData = issuer.rawData.slice(0);
+    const foreign = { ...anchorProtocol(issuer), rawData } as unknown as x509.X509Certificate;
+    const parse = AsnConvert.parse.bind(AsnConvert);
+    const error = new Error("foreign certificate is unreadable");
+    const read = vi.spyOn(AsnConvert, "parse").mockImplementation((raw, schema, options) => {
+      if (raw === rawData && schema === Certificate) {
+        throw error;
+      }
+      return parse(raw, schema, options);
+    });
+    const builder = new x509.X509ChainBuilder({ certificates: [foreign, foreign, issuer, root] });
+    const path = method === "build" ? await builder.build(leaf, crypto) : await builder.buildToAnchor(leaf, { trustAnchors: root }, crypto);
+    expect(ids(path)).toEqual(ids([leaf, issuer, root]));
+    expect(path[1]).toBe(issuer);
+    expect(read.mock.calls.filter(([raw, schema]) => raw === rawData && schema === Certificate)).toHaveLength(1);
+
+    if (method === "build") {
+      await expect(builder.build(leaf, crypto, { limits: { maxSearchSteps: 2 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxSearchSteps" });
+      await expect(builder.build(foreign, crypto)).rejects.toBe(error);
+    } else {
+      await expect(builder.buildToAnchor(foreign, { trustAnchors: root }, crypto)).rejects.toBe(error);
+      await expect(builder.buildToAnchor(leaf, { trustAnchors: [foreign, root] }, crypto)).rejects.toBe(error);
+    }
+  });
+
+  it.each([new x509.X509ChainBuildError({ code: "LIMIT_EXCEEDED", limit: "maxTotalBytes" }), new DOMException("Cancelled", "AbortError")])(
+    "propagates %s raised during foreign pool parsing",
+    async (error) => {
+      const rawData = issuer.rawData.slice(0);
+      const foreign = { ...anchorProtocol(issuer), rawData } as unknown as x509.X509Certificate;
+      const parse = AsnConvert.parse.bind(AsnConvert);
+      vi.spyOn(AsnConvert, "parse").mockImplementation((raw, schema, options) => {
+        if (raw === rawData && schema === Certificate) {
+          throw error;
+        }
+        return parse(raw, schema, options);
+      });
+      const builder = new x509.X509ChainBuilder({ certificates: [foreign, issuer, root] });
+      await expect(builder.build(leaf, crypto)).rejects.toBe(error);
+      await expect(builder.buildToAnchor(leaf, { trustAnchors: root }, crypto)).rejects.toBe(error);
+    },
+  );
+
   it("chooses the same DER-ordered path regardless of pool and anchor order", async () => {
     const cross = await issue("Issuer", issuerKeys, { subject: "Other Root", keys: otherKeys }, [new x509.SubjectKeyIdentifierExtension("01")]);
     const builder = new x509.X509ChainBuilder({ certificates: [cross, issuer] });
@@ -423,6 +541,72 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     await expect(new x509.X509ChainBuilder().buildToAnchor(leaf, { trustAnchors: root, limits: { maxDepth: 1, maxSearchSteps: 1 } })).rejects.toMatchObject({ code: "NO_PATH" });
   });
 
+  it("counts all input entries and bytes even when the starting certificate is already trusted", async () => {
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer, issuer] });
+    const maxTotalBytes = root.rawData.byteLength * 3 + issuer.rawData.byteLength * 2;
+    const params = { trustAnchors: [root, root], limits: { maxCertificates: 5, maxTotalBytes, maxVerificationBytes: 1 } };
+    const subjectName = vi.spyOn(issuer, "subjectName", "get");
+    const getExtension = vi.spyOn(issuer, "getExtension");
+    const verify = vi.spyOn(root, "verify");
+    expect(ids(await builder.buildToAnchor(root, params))).toEqual(ids([root]));
+    await expect(builder.buildToAnchor(root, { ...params, limits: { maxCertificates: 4 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxCertificates" });
+    await expect(builder.buildToAnchor(root, { ...params, limits: { maxTotalBytes: maxTotalBytes - 1 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxTotalBytes" });
+    expect(subjectName).not.toHaveBeenCalled();
+    expect(getExtension).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("checks input count before copying the pool or reading DER in either build method", async () => {
+    const certificates = [issuer];
+    const anchors = [root];
+    const poolSlice = vi.spyOn(certificates, "slice");
+    const anchorSlice = vi.spyOn(anchors, "slice");
+    const rawData = vi.spyOn(leaf, "rawData", "get");
+    const builder = new x509.X509ChainBuilder({ certificates });
+    const limits = { maxCertificates: 1 };
+    await expect(builder.build(leaf, crypto, { limits })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxCertificates" });
+    await expect(builder.buildToAnchor(leaf, { trustAnchors: anchors, limits })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxCertificates" });
+    expect(poolSlice).not.toHaveBeenCalled();
+    expect(anchorSlice).not.toHaveBeenCalled();
+    expect(rawData).not.toHaveBeenCalled();
+  });
+
+  it("charges each uncached verification pair and retains earlier anchored rejections on exhaustion", async () => {
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer] });
+    const maxVerificationBytes = leaf.rawData.byteLength + 2 * issuer.rawData.byteLength + root.rawData.byteLength;
+    expect(ids(await builder.buildToAnchor(leaf, { trustAnchors: root, limits: { maxVerificationBytes } }))).toEqual(ids([leaf, issuer, root]));
+
+    builder.certificates.unshift(damagedIssuer);
+    await expect(
+      builder.buildToAnchor(leaf, {
+        trustAnchors: root,
+        limits: { maxVerificationBytes: leaf.rawData.byteLength + 2 * damagedIssuer.rawData.byteLength + root.rawData.byteLength },
+      }),
+    ).rejects.toMatchObject({
+      code: "LIMIT_EXCEEDED",
+      limit: "maxVerificationBytes",
+      rejections: [{ certificate: damagedIssuer, candidate: root, reason: "SIGNATURE_INVALID" }],
+    });
+  });
+
+  it("charges failed key imports and retains the anchored error and its rejection", async () => {
+    const candidate = await issue("Issuer", issuerKeys);
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer] });
+    const cause = new Error("provider could not import the issuer key");
+    const exportKey = vi.spyOn(candidate.publicKey, "export").mockRejectedValue(cause);
+    const verify = vi.spyOn(leaf, "verify");
+    const params = { trustAnchors: [candidate, root] };
+    await expect(builder.buildToAnchor(leaf, { ...params, limits: { maxVerificationAttempts: 1 } })).rejects.toMatchObject({
+      code: "LIMIT_EXCEEDED",
+      limit: "maxVerificationAttempts",
+      message: "Cannot build a certificate chain to a trusted anchor. Limit exceeded: maxVerificationAttempts.",
+      rejections: [{ certificate: leaf, candidate, reason: "VERIFICATION_ERROR", cause }],
+    });
+    expect(exportKey).toHaveBeenCalledOnce();
+    expect(verify).not.toHaveBeenCalled();
+    expect(ids(await builder.buildToAnchor(leaf, { ...params, limits: { maxVerificationAttempts: 3 } }))).toEqual(ids([leaf, issuer, root]));
+  });
+
   it("continues to a shorter alternative after a longer branch hits maxDepth", async () => {
     const bridge = await issue("Bridge", otherKeys, { subject: "Root", keys: rootKeys });
     const long = await issue("Issuer", issuerKeys, { subject: "Bridge", keys: otherKeys }, [new x509.SubjectKeyIdentifierExtension("01")]);
@@ -440,7 +624,8 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     const second = await issue("Issuer", issuerKeys, { subject: "Shared", keys: rootKeys });
     const builder = new x509.X509ChainBuilder({ certificates: [first, second, shared, dead] });
     const verify = vi.spyOn(shared, "verify");
-    await expect(builder.buildToAnchor(leaf, { trustAnchors: root, limits: { maxSearchSteps: 6 } })).rejects.toMatchObject({ code: "NO_PATH" });
+    const maxVerificationBytes = 2 * (leaf.rawData.byteLength + first.rawData.byteLength + second.rawData.byteLength) + 3 * shared.rawData.byteLength + dead.rawData.byteLength;
+    await expect(builder.buildToAnchor(leaf, { trustAnchors: root, limits: { maxSearchSteps: 6, maxVerificationBytes, maxVerificationAttempts: 5 } })).rejects.toMatchObject({ code: "NO_PATH" });
     expect(verify).toHaveBeenCalledOnce();
     verify.mockClear();
     await expect(builder.buildToAnchor(leaf, { trustAnchors: root, limits: { maxSearchSteps: 5 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxSearchSteps" });
@@ -583,7 +768,14 @@ describe("X509ChainBuilder.buildToAnchor", () => {
   });
 
   it("exports frozen defaults and rejects empty anchors", async () => {
-    expect(x509.X509ChainBuilder.defaultLimits).toEqual({ maxDepth: 16, maxSearchSteps: 10_000 });
+    expect(x509.X509ChainBuilder.defaultLimits).toEqual({
+      maxDepth: 16,
+      maxSearchSteps: 10_000,
+      maxCertificates: 1_024,
+      maxTotalBytes: 4 * 1024 * 1024,
+      maxVerificationBytes: 64 * 1024 * 1024,
+      maxVerificationAttempts: 128,
+    });
     expect(Object.isFrozen(x509.X509ChainBuilder.defaultLimits)).toBe(true);
     await expect(new x509.X509ChainBuilder().buildToAnchor(leaf, { trustAnchors: [] })).rejects.toBeInstanceOf(TypeError);
   });
@@ -649,9 +841,12 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     expect(publicKey).not.toHaveBeenCalled();
   });
 
-  for (const limit of ["maxDepth", "maxSearchSteps"] as const) {
+  for (const limit of ["maxDepth", "maxSearchSteps", "maxCertificates", "maxTotalBytes", "maxVerificationBytes", "maxVerificationAttempts"] as const) {
     it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(`rejects invalid ${limit}: %s`, async (value) => {
-      await expect(new x509.X509ChainBuilder().buildToAnchor(leaf, { trustAnchors: root, limits: { [limit]: value } })).rejects.toBeInstanceOf(RangeError);
+      const builder = new x509.X509ChainBuilder();
+      const limits = { [limit]: value };
+      await expect(builder.buildToAnchor(leaf, { trustAnchors: root, limits })).rejects.toBeInstanceOf(RangeError);
+      await expect(builder.build(leaf, crypto, { limits })).rejects.toBeInstanceOf(RangeError);
     });
   }
 
@@ -709,5 +904,209 @@ describe("X509ChainBuilder.buildToAnchor", () => {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  it.each(["build", "buildToAnchor"] as const)("yields from a small %s when the monotonic time slice expires", async (method) => {
+    vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(11);
+    const builder = new x509.X509ChainBuilder({ certificates: [otherRoot] });
+    let timerRan = false;
+    const timer = setTimeout(() => {
+      timerRan = true;
+    }, 0);
+    try {
+      if (method === "build") {
+        expect(ids(await builder.build(leaf, crypto))).toEqual(ids([leaf]));
+      } else {
+        await expect(builder.buildToAnchor(leaf, { trustAnchors: root }, crypto)).rejects.toMatchObject({ code: "NO_PATH" });
+      }
+      expect(timerRan).toBe(true);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it("preserves cancellation at an elapsed-time checkpoint", async () => {
+    vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(11);
+    const controller = new AbortController();
+    const reason = new Error("timer cancelled the build");
+    const verify = vi.spyOn(leaf, "verify");
+    const timer = setTimeout(() => controller.abort(reason), 0);
+    try {
+      const builder = new x509.X509ChainBuilder({ certificates: [issuer] });
+      await expect(builder.buildToAnchor(leaf, { trustAnchors: root, signal: controller.signal })).rejects.toBe(reason);
+      expect(verify).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it.each(["build", "buildToAnchor"] as const)("lets a timer run during %s without a signal", async (method) => {
+    const builder = new x509.X509ChainBuilder({ certificates: Array.from({ length: 256 }, () => otherRoot) });
+    let timerRan = false;
+    const timer = setTimeout(() => {
+      timerRan = true;
+    }, 0);
+    try {
+      if (method === "build") {
+        expect(ids(await builder.build(leaf, crypto))).toEqual(ids([leaf]));
+      } else {
+        await expect(builder.buildToAnchor(leaf, { trustAnchors: root }, crypto)).rejects.toMatchObject({ code: "NO_PATH" });
+      }
+      expect(timerRan).toBe(true);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  describe("build", () => {
+    it("charges duplicate entries, with inclusive input limits", async () => {
+      const builder = new x509.X509ChainBuilder({ certificates: [issuer, issuer] });
+      const maxTotalBytes = leaf.rawData.byteLength + 2 * issuer.rawData.byteLength;
+      expect(ids(await builder.build(leaf, crypto, { limits: { maxCertificates: 3, maxTotalBytes } }))).toEqual(ids([leaf, issuer]));
+      const subjectName = vi.spyOn(leaf, "subjectName", "get");
+      await expect(builder.build(leaf, crypto, { limits: { maxTotalBytes: maxTotalBytes - 1 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxTotalBytes" });
+      expect(subjectName).not.toHaveBeenCalled();
+    });
+
+    it("charges every scanned entry, including name and AKI rejections", async () => {
+      const mismatch = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.SubjectKeyIdentifierExtension("02")]);
+      const builder = new x509.X509ChainBuilder({ certificates: [otherRoot, mismatch, issuer] });
+      const verify = vi.spyOn(leaf, "verify");
+      await expect(builder.build(leaf, crypto, { limits: { maxSearchSteps: 2 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxSearchSteps" });
+      expect(verify).not.toHaveBeenCalled();
+      const limits = { maxDepth: 2, maxSearchSteps: 6 };
+      expect(ids(await builder.build(leaf, crypto, { limits }))).toEqual(ids([leaf, issuer]));
+      expect(verify).toHaveBeenCalledOnce();
+      await expect(builder.build(leaf, crypto, { limits: { ...limits, maxSearchSteps: 5 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxSearchSteps" });
+    });
+
+    it("decodes only selected identifiers and honors stricter certificate parse options", async () => {
+      const strictOptions = { maxDepth: 40, maxNodes: 500, maxContentLength: 64 * 1024 };
+      const start = new x509.X509Certificate(leaf.rawData, { berOptions: strictOptions });
+      const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [new x509.SubjectKeyIdentifierExtension("01"), new x509.BasicConstraintsExtension(true)]);
+      const decode = vi.spyOn(x509.ExtensionFactory, "create");
+      const builder = new x509.X509ChainBuilder({ certificates: [otherRoot, candidate, root] });
+      expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidate, root]));
+      expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier, id_ce_subjectKeyIdentifier]);
+      expect(decode.mock.calls[0][1]?.berOptions).toEqual({ ...strictOptions, parseEmbedded: false });
+    });
+
+    it("skips a present SAN on a serial mismatch and still tries an issuer without SAN", async () => {
+      const name = new GeneralNames([new GeneralName({ dNSName: "issuer.example" })]);
+      const san = new x509.Extension(id_ce_subjectAltName, false, AsnConvert.serialize(name));
+      const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]);
+      const start = await issue("Leaf", leafKeys, { subject: "Issuer", keys: issuerKeys }, [new x509.AuthorityKeyIdentifierExtension({ name, serialNumber: "ff" })]);
+      const decode = vi.spyOn(x509.ExtensionFactory, "create");
+      const builder = new x509.X509ChainBuilder({ certificates: [candidate, issuer, root] });
+      expect(ids(await builder.build(start, crypto))).toEqual(ids([start, issuer, root]));
+      expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier]);
+    });
+
+    it("compares raw SAN bytes for a matching serial without dispatching a SAN decoder", async () => {
+      const name = new GeneralNames([new GeneralName({ dNSName: "issuer.example" })]);
+      const san = new x509.Extension(id_ce_subjectAltName, false, AsnConvert.serialize(name));
+      const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]);
+      const start = await issue("Leaf", leafKeys, { subject: "Issuer", keys: issuerKeys }, [new x509.AuthorityKeyIdentifierExtension({ name, serialNumber: candidate.serialNumber })]);
+      const builder = new x509.X509ChainBuilder({ certificates: [candidate, root] });
+      let serializableName = name;
+      const create = x509.ExtensionFactory.create.bind(x509.ExtensionFactory);
+      const decode = vi.spyOn(x509.ExtensionFactory, "create").mockImplementation((raw, options) => {
+        const extension = create(raw, options);
+        if (extension instanceof x509.AuthorityKeyIdentifierExtension && extension.certId) {
+          extension.certId.name = serializableName;
+        }
+        return extension;
+      });
+      expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidate, root]));
+      serializableName = new GeneralNames([new GeneralName({ dNSName: "another.example" })]);
+      expect(ids(await builder.build(start, crypto))).toEqual(ids([start]));
+      expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier, id_ce_authorityKeyIdentifier]);
+    });
+
+    it("charges a failed key import and reports the legacy limit message", async () => {
+      const candidate = await issue("Issuer", issuerKeys);
+      const exportKey = vi.spyOn(candidate.publicKey, "export").mockRejectedValue(new Error("provider could not import the issuer key"));
+      const verify = vi.spyOn(leaf, "verify");
+      const builder = new x509.X509ChainBuilder({ certificates: [candidate, issuer, root] });
+      await expect(builder.build(leaf, crypto, { limits: { maxVerificationAttempts: 1 } })).rejects.toMatchObject({
+        code: "LIMIT_EXCEEDED",
+        limit: "maxVerificationAttempts",
+        message: "Cannot build a certificate chain. Limit exceeded: maxVerificationAttempts.",
+      });
+      expect(exportKey).toHaveBeenCalledOnce();
+      expect(verify).not.toHaveBeenCalled();
+      expect(ids(await builder.build(leaf, crypto, { limits: { maxVerificationAttempts: 4 } }))).toEqual(ids([leaf, issuer, root]));
+    });
+
+    it("reports depth exhaustion only when another issuer is confirmed", async () => {
+      const builder = new x509.X509ChainBuilder({ certificates: [otherRoot] });
+      const limits = { maxDepth: 1 };
+      expect(ids(await builder.build(leaf, crypto, { limits }))).toEqual(ids([leaf]));
+      builder.certificates.push(issuer);
+      await expect(builder.build(leaf, crypto, { limits })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxDepth" });
+    });
+
+    it("charges a self-signature by its DER size and builds without certificate thumbprints", async () => {
+      const builder = new x509.X509ChainBuilder({ certificates: [issuer, root] });
+      const leafThumbprint = vi.spyOn(leaf, "getThumbprint");
+      const issuerThumbprint = vi.spyOn(issuer, "getThumbprint");
+      const rootThumbprint = vi.spyOn(root, "getThumbprint");
+      const verify = vi.spyOn(root, "verify");
+      const maxVerificationBytes = leaf.rawData.byteLength + 2 * (issuer.rawData.byteLength + root.rawData.byteLength);
+      // Three pool entries are scanned; the root self-signature uses verification bytes only.
+      const limits = { maxSearchSteps: 3, maxVerificationBytes, maxVerificationAttempts: 3 };
+      expect(ids(await builder.build(leaf, crypto, { limits }))).toEqual(ids([leaf, issuer, root]));
+      expect(leafThumbprint).not.toHaveBeenCalled();
+      expect(issuerThumbprint).not.toHaveBeenCalled();
+      expect(rootThumbprint).not.toHaveBeenCalled();
+      expect(verify).toHaveBeenCalledOnce();
+      await expect(builder.build(leaf, crypto, { limits: { ...limits, maxVerificationBytes: maxVerificationBytes - 1 } })).rejects.toMatchObject({
+        code: "LIMIT_EXCEEDED",
+        limit: "maxVerificationBytes",
+      });
+      await expect(builder.build(leaf, crypto, { limits: { ...limits, maxVerificationAttempts: 2 } })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED", limit: "maxVerificationAttempts" });
+      expect(verify).toHaveBeenCalledOnce();
+    });
+
+    it("snapshots the pool and limits before yielding", async () => {
+      const certificates = [issuer, root];
+      const limits = { maxDepth: 3 };
+      const builder = new x509.X509ChainBuilder({ certificates });
+      const pending = builder.build(leaf, crypto, { limits });
+      certificates.length = 0;
+      limits.maxDepth = 1;
+      expect(ids(await pending)).toEqual(ids([leaf, issuer, root]));
+      expect(ids(await builder.build(leaf, crypto, { limits }))).toEqual(ids([leaf]));
+    });
+
+    it("propagates the original reason before preparation and during verification", async () => {
+      const certificates = [issuer];
+      const slice = vi.spyOn(certificates, "slice");
+      const builder = new x509.X509ChainBuilder({ certificates });
+      const reason = new Error("cancelled");
+      await expect(builder.build(leaf, crypto, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+      expect(slice).not.toHaveBeenCalled();
+      const controller = new AbortController();
+      vi.spyOn(leaf, "verify").mockImplementationOnce(async () => {
+        controller.abort(reason);
+        throw new Error("interrupted verification");
+      });
+      await expect(builder.build(leaf, crypto, { signal: controller.signal })).rejects.toBe(reason);
+    });
+  });
+
+  it.each(["build", "buildToAnchor"] as const)("keeps %s verification and budgets local to concurrent providers", async (method) => {
+    const builder = new x509.X509ChainBuilder({ certificates: [issuer, root] });
+    const alternateProvider: Crypto = { subtle: crypto.subtle, getRandomValues: crypto.getRandomValues.bind(crypto), randomUUID: crypto.randomUUID.bind(crypto) };
+    const verify = vi.spyOn(leaf, "verify");
+    const run = (provider: Crypto, limits?: x509.X509ChainSearchLimits) =>
+      method === "build" ? builder.build(leaf, provider, { limits }) : builder.buildToAnchor(leaf, { trustAnchors: root, limits }, provider);
+    const maxVerificationBytes = leaf.rawData.byteLength + issuer.rawData.byteLength;
+    const [limited, full] = await Promise.allSettled([run(crypto, { maxVerificationBytes }), run(alternateProvider)]);
+    expect(limited).toMatchObject({ status: "rejected", reason: { code: "LIMIT_EXCEEDED", limit: "maxVerificationBytes" } });
+    expect(full).toEqual({ status: "fulfilled", value: new x509.X509Certificates([leaf, issuer, root]) });
+    expect(verify).toHaveBeenCalledTimes(2);
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({ signatureOnly: true }), crypto);
+    expect(verify).toHaveBeenCalledWith(expect.objectContaining({ signatureOnly: true }), alternateProvider);
   });
 });

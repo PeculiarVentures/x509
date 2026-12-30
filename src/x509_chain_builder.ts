@@ -1,33 +1,47 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import * as asn1X509 from "@peculiar/asn1-x509";
 import { equal, hex, isBufferSource } from "@peculiar/utils";
+import type { Extension } from "./extension";
 import type { AuthorityKeyIdentifierExtension, SubjectKeyIdentifierExtension } from "./extensions";
+import { ExtensionFactory } from "./extensions/extension_factory";
 import { Name } from "./name";
 import { cryptoProvider } from "./provider";
-import { selfProducedParseOptions } from "./utils";
-import type { X509Certificate } from "./x509_cert";
+import type { ParseOptions } from "./types";
+import { getCertificateChainData, X509Certificate } from "./x509_cert";
 import { X509Certificates } from "./x509_certs";
 
 export interface X509ChainBuilderParams {
   certificates?: X509Certificate[];
 }
 
-/** Resource limits for a single search to an explicitly trusted certificate. */
+/** Resource limits for a single chain build. */
 export interface X509ChainSearchLimits {
-  /** Maximum certificates in a path, including the starting certificate and anchor. Default: 16. */
+  /** Maximum certificates in a path, including the starting certificate and any anchor. Default: 16. */
   maxDepth?: number;
-  /** Maximum child/issuer pairs considered, including cache hits and rejected pairs. Default: 10,000. */
+  /** Maximum issuer entries examined by build(), or same-name child/issuer pairs considered by buildToAnchor(), including rejections and cache hits. Default: 10,000. */
   maxSearchSteps?: number;
+  /** Maximum input certificates, including the start and every pool and anchor entry. Duplicates count. Default: 1,024. */
+  maxCertificates?: number;
+  /** Maximum total encoded bytes across the same inputs counted by maxCertificates. Default: 4 MiB. */
+  maxTotalBytes?: number;
+  /** Maximum cumulative encoded bytes of the child and issuer in uncached verification attempts. Self-signature attempts count one certificate. Default: 64 MiB. */
+  maxVerificationBytes?: number;
+  /** Maximum uncached signature verification attempts, including self-signature checks and failed key imports. Default: 128. */
+  maxVerificationAttempts?: number;
 }
 
-/** Options for {@link X509ChainBuilder.buildToAnchor}. */
-export interface X509ChainBuildToAnchorParams {
-  /** One or more trusted endpoint certificates, matched by their complete DER encoding. Must not be empty. */
-  trustAnchors: X509Certificate | readonly X509Certificate[];
-  /** Overrides for {@link X509ChainBuilder.defaultLimits}. These do not bound input parsing or pool preparation. */
+/** Options for {@link X509ChainBuilder.build} and {@link X509ChainBuilder.buildToAnchor}. */
+export interface X509ChainBuildParams {
+  /** Overrides for {@link X509ChainBuilder.defaultLimits}. Each limit must be a positive safe integer. */
   limits?: X509ChainSearchLimits;
   /** Cooperative cancellation, checked during preparation and between search operations. */
   signal?: AbortSignal;
+}
+
+/** Options for {@link X509ChainBuilder.buildToAnchor}. */
+export interface X509ChainBuildToAnchorParams extends X509ChainBuildParams {
+  /** One or more trusted endpoint certificates, matched by their complete DER encoding. Must not be empty. */
+  trustAnchors: X509Certificate | readonly X509Certificate[];
   /**
    * Skip issuers, trust anchors included, whose Basic Constraints have cA=false, whose Key Usage lacks keyCertSign,
    * or that can't be parsed for this check within the default ASN.1 limits. Issuers without these extensions are
@@ -95,24 +109,226 @@ export class X509ChainBuildError extends Error {
   }
 }
 
-/** Returns the key that finds issuers: it is the same for names that match by RFC 5280 section 7.1. */
-function getNameKey(certificate: X509Certificate, field: "subject" | "issuer"): string {
-  const name = certificate[`${field}Name`] as Name | undefined;
-  if (name instanceof Name) {
-    return name.matchingKey;
+type CertificateNameField = "subject" | "issuer";
+type ChainExtensionResult = { extension: Extension | null } | { error: unknown };
+type ForeignCertificateResult = { tbs: asn1X509.TBSCertificate } | { error: Error };
+
+interface ChainExtensionWrapper {
+  wrapper?: asn1X509.Extension;
+  parseOptions?: ParseOptions;
+}
+
+interface ChainCertificateData {
+  rawData: BufferSource;
+  keys: Partial<Record<CertificateNameField, string>>;
+  foreignCertificate?: ForeignCertificateResult;
+  extensionWrappers?: Map<string, ChainExtensionWrapper>;
+  extensions?: Map<string, ChainExtensionResult>;
+}
+
+function monotonicTime(): number {
+  return globalThis.performance?.now?.() ?? 0;
+}
+
+function capParseLimit(limit: number | undefined, maximum: number): number {
+  return limit !== undefined && limit < maximum ? limit : maximum;
+}
+
+function chainExtensionParseOptions(options?: ParseOptions): ParseOptions {
+  const berOptions = options?.berOptions;
+  // Match the ASN.1 parser's default limits unless the caller supplied stricter ones.
+  return {
+    berOptions: {
+      ...berOptions,
+      maxDepth: capParseLimit(berOptions?.maxDepth, 100),
+      maxNodes: capParseLimit(berOptions?.maxNodes, 10_000),
+      maxContentLength: capParseLimit(berOptions?.maxContentLength, 16 * 1024 * 1024),
+      parseEmbedded: false,
+    },
+  };
+}
+
+class ChainBuildContext {
+  public readonly limits = { ...X509ChainBuilder.defaultLimits };
+  public readonly signal?: AbortSignal;
+  private readonly inputs = new Map<X509Certificate, ChainCertificateData>();
+  private remainingBytes: number;
+  private remainingVerificationBytes: number;
+  private remainingVerificationAttempts: number;
+  private steps = 0;
+  private work = 0;
+  private sliceStartedAt = monotonicTime();
+
+  public constructor(
+    params: X509ChainBuildParams,
+    private readonly legacy = false,
+  ) {
+    this.signal = params.signal;
+    this.signal?.throwIfAborted();
+    for (const name of ["maxDepth", "maxSearchSteps", "maxCertificates", "maxTotalBytes", "maxVerificationBytes", "maxVerificationAttempts"] as const) {
+      const value = params.limits?.[name];
+      if (value !== undefined) {
+        if (!Number.isSafeInteger(value) || value <= 0) {
+          throw new RangeError(`${name} must be a positive safe integer.`);
+        }
+        this.limits[name] = value;
+      }
+    }
+    this.remainingBytes = this.limits.maxTotalBytes;
+    this.remainingVerificationBytes = this.limits.maxVerificationBytes;
+    this.remainingVerificationAttempts = this.limits.maxVerificationAttempts;
   }
 
-  // A certificate from another package copy has a different Name class, so read the name from its DER.
-  // That copy has already applied its own parse limits.
-  const { tbsCertificate } = AsnConvert.parse(certificate.rawData, asn1X509.Certificate, selfProducedParseOptions);
-  return new Name(tbsCertificate[field]).matchingKey;
+  public limitExceeded(limit: keyof X509ChainSearchLimits): X509ChainBuildError {
+    const error = new X509ChainBuildError({ code: "LIMIT_EXCEEDED", limit });
+    if (this.legacy) {
+      error.message = `Cannot build a certificate chain. Limit exceeded: ${limit}.`;
+    }
+    return error;
+  }
+
+  public checkCertificateCount(count: number): void {
+    this.signal?.throwIfAborted();
+    if (count > this.limits.maxCertificates) {
+      throw this.limitExceeded("maxCertificates");
+    }
+  }
+
+  public get hasSearchSteps(): boolean {
+    return this.steps < this.limits.maxSearchSteps;
+  }
+
+  public takeStep(): boolean {
+    if (!this.hasSearchSteps) {
+      return false;
+    }
+    this.steps++;
+    return true;
+  }
+
+  public checkpoint(): Promise<void> | undefined {
+    this.signal?.throwIfAborted();
+    // Yield to timers and the UI periodically, even if all verification results are cached.
+    const elapsed = monotonicTime() - this.sliceStartedAt;
+    if (++this.work === (this.signal ? 64 : 512) || elapsed >= 10) {
+      this.work = 0;
+      return new Promise<void>((resolve) => setTimeout(resolve, 0)).then(() => {
+        this.signal?.throwIfAborted();
+        this.sliceStartedAt = monotonicTime();
+      });
+    }
+    return this.signal ? Promise.resolve() : undefined;
+  }
+
+  public charge(certificate: X509Certificate, rawData?: BufferSource): void {
+    this.signal?.throwIfAborted();
+    const data = this.inputs.get(certificate);
+    rawData ??= data?.rawData ?? certificate.rawData;
+    this.signal?.throwIfAborted();
+    if (rawData.byteLength > this.remainingBytes) {
+      throw this.limitExceeded("maxTotalBytes");
+    }
+    this.remainingBytes -= rawData.byteLength;
+    if (!data) {
+      this.inputs.set(certificate, { rawData, keys: {} });
+    }
+  }
+
+  public getRawData(certificate: X509Certificate): BufferSource {
+    return this.inputs.get(certificate)!.rawData;
+  }
+
+  public chargeVerification(child: X509Certificate, issuer?: X509Certificate): "maxVerificationAttempts" | "maxVerificationBytes" | undefined {
+    this.signal?.throwIfAborted();
+    if (!this.remainingVerificationAttempts) {
+      return "maxVerificationAttempts";
+    }
+    const bytes = this.getRawData(child).byteLength + (issuer ? this.getRawData(issuer).byteLength : 0);
+    if (bytes > this.remainingVerificationBytes) {
+      return "maxVerificationBytes";
+    }
+    this.remainingVerificationAttempts--;
+    this.remainingVerificationBytes -= bytes;
+  }
+
+  private readForeignCertificate(data: ChainCertificateData): ForeignCertificateResult {
+    if (!data.foreignCertificate) {
+      try {
+        data.foreignCertificate = { tbs: AsnConvert.parse(data.rawData, asn1X509.Certificate, { berOptions: { parseEmbedded: false } }).tbsCertificate };
+      } catch (error) {
+        this.signal?.throwIfAborted();
+        if (!(error instanceof Error) || error.name === "X509ChainBuildError" || error.name === "AbortError") {
+          throw error;
+        }
+        data.foreignCertificate = { error };
+      }
+    }
+    this.signal?.throwIfAborted();
+    return data.foreignCertificate;
+  }
+
+  private getForeignTbs(data: ChainCertificateData): asn1X509.TBSCertificate {
+    const result = this.readForeignCertificate(data);
+    if ("error" in result) {
+      throw result.error;
+    }
+    return result.tbs;
+  }
+
+  public canReadPoolCertificate(certificate: X509Certificate): boolean {
+    return certificate instanceof X509Certificate || "tbs" in this.readForeignCertificate(this.inputs.get(certificate)!);
+  }
+
+  /** Returns the same key for names that match by RFC 5280 section 7.1. */
+  public getNameKey(certificate: X509Certificate, field: CertificateNameField): string {
+    const data = this.inputs.get(certificate)!;
+    const key = data.keys[field];
+    if (key !== undefined) {
+      return key;
+    }
+
+    const localName = certificate instanceof X509Certificate ? certificate[`${field}Name`] : undefined;
+    const name = localName instanceof Name ? localName : new Name(this.getForeignTbs(data)[field]);
+    return (data.keys[field] = name.matchingKey);
+  }
+
+  public findExtension(certificate: X509Certificate, oid: string): ChainExtensionWrapper {
+    const data = this.inputs.get(certificate)!;
+    const cache = (data.extensionWrappers ??= new Map());
+    let result = cache.get(oid);
+    if (!result) {
+      const source = certificate instanceof X509Certificate ? getCertificateChainData(certificate) : { extensions: this.getForeignTbs(data).extensions };
+      result = { wrapper: source.extensions?.find(({ extnID }) => extnID === oid), parseOptions: source.parseOptions };
+      cache.set(oid, result);
+    }
+    return result;
+  }
+
+  public getExtension<T extends Extension>(certificate: X509Certificate, oid: string): T | null {
+    const data = this.inputs.get(certificate)!;
+    const cache = (data.extensions ??= new Map());
+    let result = cache.get(oid);
+    if (!result) {
+      try {
+        const { wrapper, parseOptions } = this.findExtension(certificate, oid);
+        result = { extension: wrapper ? ExtensionFactory.create(AsnConvert.serialize(wrapper), chainExtensionParseOptions(parseOptions)) : null };
+      } catch (error) {
+        result = { error };
+      }
+      cache.set(oid, result);
+    }
+    if ("error" in result) {
+      throw result.error;
+    }
+    return result.extension as T | null;
+  }
 }
 
 /** Returns `false` if Basic Constraints or Key Usage is present and rules out signing certificates, or parsing fails. */
-function canSignCertificates(certificate: X509Certificate): boolean {
+function canSignCertificates(rawData: BufferSource): boolean {
   try {
     // The candidate isn't verified yet, so keep the default ASN.1 limits for the certificate and both values.
-    const { tbsCertificate } = AsnConvert.parse(certificate.rawData, asn1X509.Certificate);
+    const { tbsCertificate } = AsnConvert.parse(rawData, asn1X509.Certificate);
     for (const { extnID, extnValue } of tbsCertificate.extensions ?? []) {
       if (extnID === asn1X509.id_ce_basicConstraints) {
         if (!AsnConvert.parse(extnValue, asn1X509.BasicConstraints).cA) {
@@ -150,8 +366,15 @@ function canSignCertificates(certificate: X509Certificate): boolean {
  * ```
  */
 export class X509ChainBuilder {
-  /** Frozen defaults for buildToAnchor(); existing build() calls do not use these limits. */
-  public static readonly defaultLimits: Readonly<Required<X509ChainSearchLimits>> = Object.freeze({ maxDepth: 16, maxSearchSteps: 10_000 });
+  /** Frozen defaults shared by build() and buildToAnchor(). */
+  public static readonly defaultLimits: Readonly<Required<X509ChainSearchLimits>> = Object.freeze({
+    maxDepth: 16,
+    maxSearchSteps: 10_000,
+    maxCertificates: 1_024,
+    maxTotalBytes: 4 * 1024 * 1024,
+    maxVerificationBytes: 64 * 1024 * 1024,
+    maxVerificationAttempts: 128,
+  });
 
   public certificates: X509Certificate[] = [];
 
@@ -161,31 +384,27 @@ export class X509ChainBuilder {
     }
   }
 
-  public async build(cert: X509Certificate, crypto = cryptoProvider.get()) {
-    const chain = new X509Certificates([cert]);
-
-    let current: X509Certificate | null = cert;
-    // eslint-disable-next-line no-cond-assign
-    while ((current = await this.findIssuer(current, crypto))) {
-      // check out circular dependency
-      const thumbprint = await current.getThumbprint(crypto);
-      for (const item of chain) {
-        const thumbprint2 = await item.getThumbprint(crypto);
-        if (equal(thumbprint, thumbprint2)) {
-          throw new Error("Cannot build a certificate chain. Circular dependency.");
-        }
-      }
-
-      chain.push(current);
-    }
-
-    return chain;
+  /**
+   * Follows the first signature-verified issuer at each step in pool order.
+   * Returns the chain found when the current certificate is self-signed or its issuer cannot be found.
+   * @param cert Starting certificate
+   * @param crypto WebCrypto provider. Default is from CryptoProvider
+   * @param params Resource limits and cancellation
+   * @throws {@link X509ChainBuildError} when a resource limit prevents completion
+   * @throws The signal's reason on cancellation. An in-flight WebCrypto operation is not interrupted.
+   */
+  public async build(cert: X509Certificate, crypto = cryptoProvider.get(), params: X509ChainBuildParams = {}): Promise<X509Certificates> {
+    const context = new ChainBuildContext(params, true);
+    const certificates = this.certificates;
+    context.checkCertificateCount(1 + certificates.length);
+    return buildChain(cert, certificates.slice(), context, crypto);
   }
 
   /**
    * Finds a signature-verified path from cert to any explicitly trusted anchor, including both endpoints.
-   * Searches alternative branches in deterministic depth-first order: anchors, AKI/SKI matches, then other
-   * same-name issuers, with complete DER as the tie-breaker. Identifiers are hints, not hard constraints.
+   * Searches alternative branches in deterministic depth-first order. Same-name anchors come first.
+   * When the child has a usable AKI key identifier, matching SKIs rank ahead of absent or unreadable SKIs,
+   * followed by mismatched SKIs. Complete DER breaks ties. Identifiers only rank candidates.
    * Determinism applies to the DER path; DER-identical objects are represented by the first instance added.
    * Subject and issuer names are matched by the rules of RFC 5280 section 7.1.
    * Does not validate dates, CA constraints, usage, policies, or revocation, except for the issuer checks that
@@ -198,76 +417,225 @@ export class X509ChainBuilder {
    * @throws The signal's reason on cancellation. An in-flight WebCrypto operation is not interrupted.
    */
   public async buildToAnchor(cert: X509Certificate, params: X509ChainBuildToAnchorParams, crypto = cryptoProvider.get()): Promise<X509Certificates> {
-    // Snapshot the mutable pool before the first await. Anchors and budgets belong only to this call.
-    return buildChainToAnchor(cert, this.certificates.slice(), params, crypto);
+    const input: unknown = params?.trustAnchors;
+    if (input == null || (Array.isArray(input) && !input.length)) {
+      throw new TypeError("At least one trust anchor is required.");
+    }
+    const context = new ChainBuildContext(params);
+    const certificates = this.certificates;
+    context.checkCertificateCount(1 + certificates.length + (Array.isArray(input) ? input.length : 1));
+    // Snapshot the mutable arrays and options before the first await.
+    const anchors = Array.isArray(input) ? input.slice() : [input];
+    return buildChainToAnchor(cert, certificates.slice(), anchors, params.checkIssuerConstraints ?? false, context, crypto);
+  }
+}
+
+/* eslint-disable no-await-in-loop -- Preparation and budgeted traversal must run sequentially. */
+async function chargeInputs(cert: X509Certificate, certificates: readonly X509Certificate[], context: ChainBuildContext, anchors: readonly unknown[] = []): Promise<X509Certificate[]> {
+  const { signal } = context;
+  const trusted: X509Certificate[] = [];
+  context.charge(cert);
+  for (const [index, anchor] of anchors.entries()) {
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
+    }
+    if (!isChainCertificate(anchor)) {
+      throw new TypeError(`trustAnchors[${index}] must be an X509Certificate.`);
+    }
+    const rawData = anchor.rawData;
+    if (!isBufferSource(rawData)) {
+      throw new TypeError(`trustAnchors[${index}] must be an X509Certificate.`);
+    }
+    context.charge(anchor, rawData);
+    trusted.push(anchor);
+  }
+  for (const certificate of certificates) {
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+    }
+    context.charge(certificate);
+  }
+  return trusted;
+}
+
+async function buildChain(cert: X509Certificate, certificates: readonly X509Certificate[], context: ChainBuildContext, crypto: Crypto): Promise<X509Certificates> {
+  await chargeInputs(cert, certificates, context);
+  const { limits, signal } = context;
+  signal?.throwIfAborted();
+  const chain = new X509Certificates([cert]);
+  const visited = new Set([hex.encode(context.getRawData(cert))]);
+  let depth = 1;
+  let current = cert;
+  for (;;) {
+    const issuer = await findIssuer(current, certificates, context, crypto);
+    signal?.throwIfAborted();
+    if (!issuer) {
+      return chain;
+    }
+    const id = hex.encode(context.getRawData(issuer));
+    if (visited.has(id)) {
+      throw new Error("Cannot build a certificate chain. Circular dependency.");
+    }
+    if (depth === limits.maxDepth) {
+      throw context.limitExceeded("maxDepth");
+    }
+    visited.add(id);
+    chain.push(issuer);
+    current = issuer;
+    depth++;
+  }
+}
+
+async function findIssuer(cert: X509Certificate, certificates: readonly X509Certificate[], context: ChainBuildContext, crypto: Crypto): Promise<X509Certificate | null> {
+  const { signal } = context;
+  // Older certificate implementations may compare names differently in isSelfSigned().
+  const issuerKey = context.getNameKey(cert, "issuer");
+  if (context.getNameKey(cert, "subject") === issuerKey) {
+    const limit = context.chargeVerification(cert);
+    if (limit) {
+      throw context.limitExceeded(limit);
+    }
+    try {
+      if (await cert.verify({ signatureOnly: true }, crypto)) {
+        return null;
+      }
+    } finally {
+      signal?.throwIfAborted();
+    }
   }
 
-  private async findIssuer(cert: X509Certificate, crypto = cryptoProvider.get()) {
-    // Not cert.isSelfSigned(): in a certificate from an older package copy it compares the names in another way
-    const issuerKey = getNameKey(cert, "issuer");
-    if (!(getNameKey(cert, "subject") === issuerKey && (await cert.verify({ signatureOnly: true }, crypto)))) {
-      const akiExt = cert.getExtension<AuthorityKeyIdentifierExtension>(asn1X509.id_ce_authorityKeyIdentifier);
-      for (const item of this.certificates) {
-        if (getNameKey(item, "subject") !== issuerKey) {
-          continue;
-        }
-
-        if (akiExt) {
-          if (akiExt.keyId) {
-            const skiExt = item.getExtension<SubjectKeyIdentifierExtension>(asn1X509.id_ce_subjectKeyIdentifier);
-            if (skiExt && skiExt.keyId !== akiExt.keyId) {
-              continue;
-            }
-          } else if (akiExt.certId) {
-            const sanExt = item.getExtension<SubjectKeyIdentifierExtension>(asn1X509.id_ce_subjectAltName);
-            if (sanExt && !(akiExt.certId.serialNumber === item.serialNumber && equal(AsnConvert.serialize(akiExt.certId.name), AsnConvert.serialize(sanExt)))) {
-              continue;
-            }
-          }
-        }
-        try {
-          const algorithm = {
-            ...item.publicKey.algorithm,
-            ...cert.signatureAlgorithm,
-          };
-          const publicKey = await item.publicKey.export(algorithm, ["verify"], crypto);
-          const ok = await cert.verify(
-            {
-              publicKey,
-              signatureOnly: true,
-            },
-            crypto,
-          );
-          if (!ok) {
-            continue;
-          }
-        } catch {
-          continue;
-        }
-
-        return item;
-      }
+  const akiExt = context.getExtension<AuthorityKeyIdentifierExtension>(cert, asn1X509.id_ce_authorityKeyIdentifier);
+  let akiName: ArrayBuffer | undefined;
+  for (const item of certificates) {
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
+    }
+    if (!context.takeStep()) {
+      throw context.limitExceeded("maxSearchSteps");
+    }
+    if (!context.canReadPoolCertificate(item) || context.getNameKey(item, "subject") !== issuerKey) {
+      continue;
     }
 
-    return null;
+    if (akiExt?.keyId) {
+      const skiExt = context.getExtension<SubjectKeyIdentifierExtension>(item, asn1X509.id_ce_subjectKeyIdentifier);
+      if (skiExt && skiExt.keyId !== akiExt.keyId) {
+        continue;
+      }
+    } else if (akiExt?.certId) {
+      const { wrapper: san } = context.findExtension(item, asn1X509.id_ce_subjectAltName);
+      if (san && (akiExt.certId.serialNumber !== item.serialNumber || !equal((akiName ??= AsnConvert.serialize(akiExt.certId.name)), san.extnValue.buffer))) {
+        continue;
+      }
+    }
+    const limit = context.chargeVerification(cert, item);
+    if (limit) {
+      throw context.limitExceeded(limit);
+    }
+    if ((await verifyConnection(cert, item, crypto, signal)).ok) {
+      return item;
+    }
   }
+
+  return null;
 }
 
 interface ChainSearchNode {
   certificate: X509Certificate;
   id: string;
   anchor: boolean;
-  aki?: string;
-  ski?: string;
   canSignCertificates?: boolean;
 }
 
 type ChainVerification = { ok: true } | { ok: false; reason: "SIGNATURE_INVALID" | "VERIFICATION_ERROR"; cause?: unknown };
 
+interface ChainSubjectGroup {
+  anchors: ChainSearchNode[];
+  issuers: ChainSearchNode[];
+  keyIdIndex?: ChainIssuerKeyIdIndex;
+}
+
+interface ChainIssuerKeyIdIndex {
+  byKeyId: Map<string, ChainSearchNode[]>;
+  unidentified: ChainSearchNode[];
+  identified: ChainSearchNode[];
+}
+
 interface ChainSearchFrame {
   node: ChainSearchNode;
-  candidates: ChainSearchNode[];
-  next: number;
+  group?: ChainSubjectGroup;
+  matches?: ChainSearchNode[];
+  nextAnchor: number;
+  nextMatch: number;
+  nextUnidentified: number;
+  nextIssuer: number;
+  skipMatch: number;
+}
+
+function nextCandidate(frame: ChainSearchFrame): ChainSearchNode | null | undefined {
+  const { group, matches } = frame;
+  if (!group) {
+    return;
+  }
+  if (frame.nextAnchor < group.anchors.length) {
+    return group.anchors[frame.nextAnchor++];
+  }
+  if (matches && frame.nextMatch < matches.length) {
+    return matches[frame.nextMatch++];
+  }
+  const index = matches ? group.keyIdIndex : undefined;
+  if (index && frame.nextUnidentified < index.unidentified.length) {
+    return index.unidentified[frame.nextUnidentified++];
+  }
+  const issuers = index?.identified ?? group.issuers;
+  if (frame.nextIssuer < issuers.length) {
+    const issuer = issuers[frame.nextIssuer++];
+    if (issuer === matches?.[frame.skipMatch]) {
+      // The matching issuer was already counted as a pair. Return to the loop's checkpoint.
+      frame.skipMatch++;
+      return null;
+    }
+    return issuer;
+  }
+}
+
+function getKeyIdHint(certificate: X509Certificate, oid: string, context: ChainBuildContext): string | undefined {
+  try {
+    return context.getExtension<AuthorityKeyIdentifierExtension | SubjectKeyIdentifierExtension>(certificate, oid)?.keyId;
+  } catch {
+    // The hints only rank candidates. Failed decoding still permits signature-based search.
+  }
+}
+
+async function indexIssuerKeyIds(group: ChainSubjectGroup, context: ChainBuildContext): Promise<ChainIssuerKeyIdIndex> {
+  const byKeyId = new Map<string, ChainSearchNode[]>();
+  const unidentified: ChainSearchNode[] = [];
+  const identified: ChainSearchNode[] = [];
+  for (const issuer of group.issuers) {
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      context.signal?.throwIfAborted();
+    }
+    const ski = getKeyIdHint(issuer.certificate, asn1X509.id_ce_subjectKeyIdentifier, context);
+    if (ski) {
+      identified.push(issuer);
+      const matches = byKeyId.get(ski);
+      if (matches) {
+        matches.push(issuer);
+      } else {
+        byKeyId.set(ski, [issuer]);
+      }
+    } else {
+      unidentified.push(issuer);
+    }
+  }
+  return { byKeyId, unidentified, identified };
 }
 
 function isChainCertificate(value: unknown): value is X509Certificate {
@@ -287,7 +655,6 @@ function isChainCertificate(value: unknown): value is X509Certificate {
     return false;
   };
   return (
-    isBufferSource(certificate.rawData) &&
     typeof certificate.getExtension === "function" &&
     typeof certificate.verify === "function" &&
     hasMember("subject", (member) => typeof member === "string") &&
@@ -297,98 +664,105 @@ function isChainCertificate(value: unknown): value is X509Certificate {
   );
 }
 
-/* eslint-disable no-await-in-loop -- Preparation checkpoints and budgeted depth-first traversal must run sequentially. */
-async function buildChainToAnchor(cert: X509Certificate, certificates: readonly X509Certificate[], params: X509ChainBuildToAnchorParams, crypto: Crypto): Promise<X509Certificates> {
-  const input: unknown = params?.trustAnchors;
-  if (input == null || (Array.isArray(input) && !input.length)) {
-    throw new TypeError("At least one trust anchor is required.");
-  }
-  const anchors: readonly unknown[] = Array.isArray(input) ? input.slice() : [input];
-
-  const limits = { ...X509ChainBuilder.defaultLimits };
-  for (const name of ["maxDepth", "maxSearchSteps"] as const) {
-    const value = params.limits?.[name];
-    if (value !== undefined) {
-      if (!Number.isSafeInteger(value) || value <= 0) {
-        throw new RangeError(`${name} must be a positive safe integer.`);
-      }
-      limits[name] = value;
-    }
-  }
-
-  const signal = params.signal;
-  const checkIssuerConstraints = params.checkIssuerConstraints ?? false;
-  let work = 0;
-  const checkpoint = async () => {
+async function verifyConnection(child: X509Certificate, issuer: X509Certificate, crypto: Crypto, signal?: AbortSignal): Promise<ChainVerification> {
+  signal?.throwIfAborted();
+  try {
+    const algorithm = { ...issuer.publicKey.algorithm, ...child.signatureAlgorithm };
+    const publicKey = await issuer.publicKey.export(algorithm, ["verify"], crypto);
     signal?.throwIfAborted();
-    // Yield a task, rather than only a microtask, so timers/UI can abort even during cache-only traversal.
-    if (signal && ++work % 64 === 0) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      signal.throwIfAborted();
-    }
-  };
+    const ok = await child.verify({ publicKey, signatureOnly: true }, crypto);
+    signal?.throwIfAborted();
+    return ok ? { ok: true } : { ok: false, reason: "SIGNATURE_INVALID" };
+  } catch (cause) {
+    signal?.throwIfAborted();
+    return { ok: false, reason: "VERIFICATION_ERROR", cause };
+  }
+}
+
+async function buildChainToAnchor(
+  cert: X509Certificate,
+  certificates: readonly X509Certificate[],
+  anchors: readonly unknown[],
+  checkIssuerConstraints: boolean,
+  context: ChainBuildContext,
+  crypto: Crypto,
+): Promise<X509Certificates> {
+  const trusted = await chargeInputs(cert, certificates, context, anchors);
+  const { limits, signal } = context;
   signal?.throwIfAborted();
 
   const nodes = new Map<string, ChainSearchNode>();
-  const add = (certificate: X509Certificate, anchor = false) => {
+  const add = (certificate: X509Certificate, source: "start" | "anchor" | "pool") => {
     // Hex preserves bytewise DER ordering and exact identity, without a hash collision assumption.
-    const id = hex.encode(certificate.rawData);
+    const id = hex.encode(context.getRawData(certificate));
     let node = nodes.get(id);
     if (!node) {
-      node = { certificate, id, anchor };
+      if (source === "pool" && !context.canReadPoolCertificate(certificate)) {
+        return;
+      }
+      node = { certificate, id, anchor: source === "anchor" };
       nodes.set(id, node);
-    } else if (anchor) {
+    } else if (source === "anchor") {
       node.anchor = true;
     }
     return node;
   };
 
-  const start = add(cert);
-  for (const [index, anchor] of anchors.entries()) {
-    await checkpoint();
-    signal?.throwIfAborted();
-    if (!isChainCertificate(anchor)) {
-      throw new TypeError(`trustAnchors[${index}] must be an X509Certificate.`);
+  const start = add(cert, "start")!;
+  for (const anchor of trusted) {
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
     }
-    add(anchor, true);
+    add(anchor, "anchor");
   }
   if (start.anchor) {
     signal?.throwIfAborted();
     return new X509Certificates([cert]);
   }
   for (const certificate of certificates) {
-    await checkpoint();
-    add(certificate);
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
+    }
+    add(certificate, "pool");
   }
 
-  const bySubject = new Map<string, ChainSearchNode[]>();
+  const bySubject = new Map<string, ChainSubjectGroup>();
   for (const node of nodes.values()) {
-    await checkpoint();
-    // Identifier extensions only rank candidates. A malformed hint must not prevent signature-based search.
-    try {
-      node.aki = node.certificate.getExtension<AuthorityKeyIdentifierExtension>(asn1X509.id_ce_authorityKeyIdentifier)?.keyId;
-      node.ski = node.certificate.getExtension<SubjectKeyIdentifierExtension>(asn1X509.id_ce_subjectKeyIdentifier)?.keyId;
-    } catch {
-      // Full extension validation is outside the chain builder's contract.
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
     }
-    const subject = getNameKey(node.certificate, "subject");
-    const group = bySubject.get(subject);
-    if (group) {
-      group.push(node);
-    } else {
-      bySubject.set(subject, [node]);
+    const subject = context.getNameKey(node.certificate, "subject");
+    let group = bySubject.get(subject);
+    if (!group) {
+      group = { anchors: [], issuers: [] };
+      bySubject.set(subject, group);
+    }
+    (node.anchor ? group.anchors : group.issuers).push(node);
+  }
+  const byDer = (a: ChainSearchNode, b: ChainSearchNode) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  for (const group of bySubject.values()) {
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
+    }
+    if (group.anchors.length > 1) {
+      group.anchors.sort(byDer);
+    }
+    if (group.issuers.length > 1) {
+      group.issuers.sort(byDer);
     }
   }
 
-  const candidates = new Map<ChainSearchNode, ChainSearchNode[]>();
   const frame = (node: ChainSearchNode): ChainSearchFrame => {
-    let issuers = candidates.get(node);
-    if (!issuers) {
-      const priority = (issuer: ChainSearchNode) => (issuer.anchor ? 0 : node.aki && node.aki === issuer.ski ? 1 : 2);
-      issuers = (bySubject.get(getNameKey(node.certificate, "issuer")) || []).slice().sort((a, b) => priority(a) - priority(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-      candidates.set(node, issuers);
-    }
-    return { node, candidates: issuers, next: 0 };
+    const group = bySubject.get(context.getNameKey(node.certificate, "issuer"));
+    return { node, group, nextAnchor: 0, nextMatch: 0, nextUnidentified: 0, nextIssuer: 0, skipMatch: 0 };
   };
 
   const rejections: X509ChainRejection[] = [];
@@ -411,16 +785,11 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
     }
     let result = cache.get(issuer);
     if (!result) {
-      try {
-        const algorithm = { ...issuer.certificate.publicKey.algorithm, ...child.certificate.signatureAlgorithm };
-        const publicKey = await issuer.certificate.publicKey.export(algorithm, ["verify"], crypto);
-        signal?.throwIfAborted();
-        const ok = await child.certificate.verify({ publicKey, signatureOnly: true }, crypto);
-        result = ok ? { ok: true } : { ok: false, reason: "SIGNATURE_INVALID" };
-      } catch (cause) {
-        signal?.throwIfAborted();
-        result = { ok: false, reason: "VERIFICATION_ERROR", cause };
+      const limit = context.chargeVerification(child.certificate, issuer.certificate);
+      if (limit) {
+        throw failure(limit);
       }
+      result = await verifyConnection(child.certificate, issuer.certificate, crypto, signal);
       signal?.throwIfAborted();
       cache.set(issuer, result);
     }
@@ -430,14 +799,32 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
   const path = [start];
   const active = new Set(path);
   const stack = [frame(start)];
-  let steps = 0;
   let depthExceeded = false;
   while (stack.length) {
-    await checkpoint();
-    signal?.throwIfAborted();
+    const pause = context.checkpoint();
+    if (pause) {
+      await pause;
+      signal?.throwIfAborted();
+    }
     const current = stack[stack.length - 1];
-    if (current.next === current.candidates.length) {
-      if (!current.candidates.length) {
+    const { group } = current;
+    if (group && group.issuers.length > 1 && current.nextAnchor === group.anchors.length && !current.matches && current.nextIssuer === 0) {
+      if (!context.hasSearchSteps) {
+        throw failure("maxSearchSteps");
+      }
+      const aki = getKeyIdHint(current.node.certificate, asn1X509.id_ce_authorityKeyIdentifier, context);
+      if (aki) {
+        group.keyIdIndex ??= await indexIssuerKeyIds(group, context);
+        signal?.throwIfAborted();
+        current.matches = group.keyIdIndex.byKeyId.get(aki) ?? [];
+      }
+    }
+    const issuer = nextCandidate(current);
+    if (issuer === null) {
+      continue;
+    }
+    if (!issuer) {
+      if (!current.group) {
         reject({ certificate: current.node.certificate, reason: "NO_ISSUER" });
       }
       stack.pop();
@@ -445,17 +832,15 @@ async function buildChainToAnchor(cert: X509Certificate, certificates: readonly 
       path.pop();
       continue;
     }
-    if (steps === limits.maxSearchSteps) {
+    if (!context.takeStep()) {
       throw failure("maxSearchSteps");
     }
-    steps++;
-    const issuer = current.candidates[current.next++];
     const event = { certificate: current.node.certificate, candidate: issuer.certificate };
     if (active.has(issuer)) {
       reject({ ...event, reason: "CYCLE" });
       continue;
     }
-    if (checkIssuerConstraints && !(issuer.canSignCertificates ??= canSignCertificates(issuer.certificate))) {
+    if (checkIssuerConstraints && !(issuer.canSignCertificates ??= canSignCertificates(context.getRawData(issuer.certificate)))) {
       reject({ ...event, reason: "VERIFICATION_ERROR", cause: new Error("Candidate issuer does not satisfy Basic Constraints or Key Usage requirements.") });
       continue;
     }

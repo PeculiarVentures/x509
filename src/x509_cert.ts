@@ -1,5 +1,6 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { Certificate, Version } from "@peculiar/asn1-x509";
+import type { Extensions } from "@peculiar/asn1-x509";
 import { isBufferSource } from "@peculiar/utils";
 import { container } from "tsyringe";
 import type { HashedAlgorithm, ParseOptions } from "./types";
@@ -28,11 +29,18 @@ export interface X509CertificateVerifyParams {
   signatureOnly?: boolean;
 }
 
+/** Internal access to the parsed extension wrappers for selective decoding during chain builds. */
+export let getCertificateChainData: (certificate: X509Certificate) => { extensions?: Extensions; parseOptions?: ParseOptions };
+
 /**
  * Representation of X509 certificate
  */
 export class X509Certificate extends PemData<Certificate> implements IPublicKeyContainer {
   public static override NAME = "Certificate";
+
+  static {
+    getCertificateChainData = (certificate) => ({ extensions: certificate.asn.tbsCertificate.extensions, parseOptions: certificate.parseOptions });
+  }
 
   protected readonly tag;
 
