@@ -24,11 +24,20 @@ describe("X509ChainBuilder with a starting certificate from another package copy
     foreignRoot = new otherCopy.X509Certificate(root.rawData);
   });
 
+  function expectTextExport(path: x509.X509Certificates, ...subjects: string[]) {
+    const text = path.toString("text");
+    for (const subject of subjects) {
+      expect(text).toContain(`Subject: ${subject}`);
+    }
+    expect(path.export("text")).toBe(text);
+  }
+
   it("keeps the starting certificate in a chain built in pool order", async () => {
     const builder = new x509.X509ChainBuilder({ certificates: [root] });
     const path = await builder.build(foreignLeaf, crypto);
     expect(path).toBeInstanceOf(x509.X509Certificates);
     expect(path).toHaveLength(2);
+    expectTextExport(path, "CN=Leaf", "CN=Root");
     expect(path[0]).toBe(foreignLeaf);
     expect(path[1]).toBe(root);
   });
@@ -38,6 +47,7 @@ describe("X509ChainBuilder with a starting certificate from another package copy
     const path = await builder.buildToAnchor(foreignLeaf, { trustAnchors: root }, crypto);
     expect(path).toBeInstanceOf(x509.X509Certificates);
     expect(path).toHaveLength(2);
+    expectTextExport(path, "CN=Leaf", "CN=Root");
     expect(path[0]).toBe(foreignLeaf);
     expect(path[1]).toBe(root);
   });
@@ -46,6 +56,7 @@ describe("X509ChainBuilder with a starting certificate from another package copy
     const path = await new x509.X509ChainBuilder().build(foreignRoot, crypto);
     expect(path).toBeInstanceOf(x509.X509Certificates);
     expect(path).toHaveLength(1);
+    expectTextExport(path, "CN=Root");
     expect(path[0]).toBe(foreignRoot);
   });
 
@@ -53,6 +64,7 @@ describe("X509ChainBuilder with a starting certificate from another package copy
     const path = await new x509.X509ChainBuilder().buildToAnchor(foreignRoot, { trustAnchors: root }, crypto);
     expect(path).toBeInstanceOf(x509.X509Certificates);
     expect(path).toHaveLength(1);
+    expectTextExport(path, "CN=Root");
     expect(path[0]).toBe(foreignRoot);
   });
 });
