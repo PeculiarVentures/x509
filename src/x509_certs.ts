@@ -165,12 +165,17 @@ export class X509Certificates extends Array<X509Certificate> implements TextObje
   public toTextObject(): TextObject {
     const contentInfo = AsnConvert.parse(this.export("raw"), asn1Cms.ContentInfo, this.#options);
     const signedData = AsnConvert.parse(contentInfo.content, asn1Cms.SignedData, this.#options);
+    const certificates = this.map((certificate: Pick<X509Certificate, "rawData">) => {
+      // TextObject symbols are local to each copy of the package.
+      const localCertificate = certificate instanceof X509Certificate ? certificate : new X509Certificate(certificate.rawData, this.#options);
+      return localCertificate.toTextObject();
+    });
 
     const obj = new TextObject("X509Certificates", {
       "Content Type": OidSerializer.toString(contentInfo.contentType),
       Content: new TextObject("", {
         Version: `${asn1Cms.CMSVersion[signedData.version]} (${signedData.version})`,
-        Certificates: new TextObject("", { Certificate: this.map((o) => o.toTextObject()) }),
+        Certificates: new TextObject("", { Certificate: certificates }),
       }),
     });
 
