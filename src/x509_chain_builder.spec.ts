@@ -1,15 +1,5 @@
 import { AsnConvert } from "@peculiar/asn1-schema";
-import {
-  Certificate,
-  Extension,
-  GeneralName,
-  GeneralNames,
-  id_ce_authorityKeyIdentifier,
-  id_ce_basicConstraints,
-  id_ce_keyUsage,
-  id_ce_subjectAltName,
-  id_ce_subjectKeyIdentifier,
-} from "@peculiar/asn1-x509";
+import { Certificate, Extension, GeneralName, GeneralNames, id_ce_authorityKeyIdentifier, id_ce_basicConstraints, id_ce_keyUsage, id_ce_subjectKeyIdentifier, Name } from "@peculiar/asn1-x509";
 import { describe, it, expect, expectTypeOf, beforeAll, afterEach, vi } from "vitest";
 import * as x509 from "./index";
 
@@ -991,36 +981,54 @@ describe("X509ChainBuilder.buildToAnchor", () => {
       expect(decode.mock.calls[0][1]?.berOptions).toEqual({ ...strictOptions, parseEmbedded: false });
     });
 
-    it("skips a present SAN on a serial mismatch and still tries an issuer without SAN", async () => {
-      const name = new GeneralNames([new GeneralName({ dNSName: "issuer.example" })]);
-      const san = new x509.Extension(id_ce_subjectAltName, false, AsnConvert.serialize(name));
-      const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]);
-      const start = await issue("Leaf", leafKeys, { subject: "Issuer", keys: issuerKeys }, [new x509.AuthorityKeyIdentifierExtension({ name, serialNumber: "ff" })]);
-      const decode = vi.spyOn(x509.ExtensionFactory, "create");
-      const builder = new x509.X509ChainBuilder({ certificates: [candidate, issuer, root] });
-      expect(ids(await builder.build(start, crypto))).toEqual(ids([start, issuer, root]));
-      expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier]);
-    });
+    describe("with the issuer and serial number of the issuer certificate in the AKI", () => {
+      const issuerId = (certificate: x509.X509Certificate, serialNumber = certificate.serialNumber) =>
+        new x509.AuthorityKeyIdentifierExtension({
+          name: new GeneralNames([new GeneralName({ directoryName: AsnConvert.parse(certificate.issuerName.toArrayBuffer(), Name) })]),
+          serialNumber,
+        });
+      const san = new x509.SubjectAlternativeNameExtension([{ type: "email", value: "ca@issuer.example" }]);
+      const issueLeaf = (aki: x509.Extension) => issue("Leaf", leafKeys, { subject: "Issuer", keys: issuerKeys }, [aki]);
 
-    it("compares raw SAN bytes for a matching serial without dispatching a SAN decoder", async () => {
-      const name = new GeneralNames([new GeneralName({ dNSName: "issuer.example" })]);
-      const san = new x509.Extension(id_ce_subjectAltName, false, AsnConvert.serialize(name));
-      const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]);
-      const start = await issue("Leaf", leafKeys, { subject: "Issuer", keys: issuerKeys }, [new x509.AuthorityKeyIdentifierExtension({ name, serialNumber: candidate.serialNumber })]);
-      const builder = new x509.X509ChainBuilder({ certificates: [candidate, root] });
-      let serializableName = name;
-      const create = x509.ExtensionFactory.create.bind(x509.ExtensionFactory);
-      const decode = vi.spyOn(x509.ExtensionFactory, "create").mockImplementation((raw, options) => {
-        const extension = create(raw, options);
-        if (extension instanceof x509.AuthorityKeyIdentifierExtension && extension.certId) {
-          extension.certId.name = serializableName;
-        }
-        return extension;
+      it("finds an issuer with a SAN", async () => {
+        const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]);
+        const start = await issueLeaf(issuerId(candidate));
+        const decode = vi.spyOn(x509.ExtensionFactory, "create");
+        const builder = new x509.X509ChainBuilder({ certificates: [candidate, root] });
+        expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidate, root]));
+        expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier]);
       });
-      expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidate, root]));
-      serializableName = new GeneralNames([new GeneralName({ dNSName: "another.example" })]);
-      expect(ids(await builder.build(start, crypto))).toEqual(ids([start]));
-      expect(decode.mock.calls.map(([raw]) => AsnConvert.parse(raw, Extension).extnID)).toEqual([id_ce_authorityKeyIdentifier, id_ce_authorityKeyIdentifier]);
+
+      it.each([0, 1, 2])("prefers the identified certificate to others with the same name and key (%i)", async (index) => {
+        const candidates = [issuer, await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]), await issue("Issuer", issuerKeys, { subject: "Other Root", keys: otherKeys })];
+        const start = await issueLeaf(issuerId(candidates[index]));
+        const builder = new x509.X509ChainBuilder({ certificates: [...candidates, root, otherRoot] });
+        expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidates[index], index === 2 ? otherRoot : root]));
+      });
+
+      it("ignores the sign padding of the serial number", async () => {
+        const [first, candidate] = await Promise.all(
+          ["01", "80"].map((serialNumber) =>
+            x509.X509CertificateGenerator.create(
+              { serialNumber, subject: "CN=Issuer", issuer: "CN=Root", publicKey: issuerKeys.publicKey, signingKey: rootKeys.privateKey, signingAlgorithm: algorithm },
+              crypto,
+            ),
+          ),
+        );
+        const start = await issueLeaf(issuerId(candidate, "0080"));
+        const builder = new x509.X509ChainBuilder({ certificates: [first, candidate, root] });
+        expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidate, root]));
+      });
+
+      it.each(["name", "serial number"])("tries the issuers in pool order if no certificate has the %s", async (field) => {
+        const wrongKey = await issue("Issuer", otherKeys, { subject: "Root", keys: rootKeys });
+        const candidate = await issue("Issuer", issuerKeys, { subject: "Root", keys: rootKeys }, [san]);
+        const otherName = new GeneralNames([new GeneralName({ dNSName: "issuer.example" })]);
+        const aki = field === "name" ? new x509.AuthorityKeyIdentifierExtension({ name: otherName, serialNumber: candidate.serialNumber }) : issuerId(candidate, "ff");
+        const start = await issueLeaf(aki);
+        const builder = new x509.X509ChainBuilder({ certificates: [wrongKey, candidate, issuer, root] });
+        expect(ids(await builder.build(start, crypto))).toEqual(ids([start, candidate, root]));
+      });
     });
 
     it("charges a failed key import and reports the legacy limit message", async () => {
