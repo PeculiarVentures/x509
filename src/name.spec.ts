@@ -66,70 +66,159 @@ describe("Name", () => {
     assertName(name, "1.2.3.4.5=#04024869");
   });
 
+  describe("numeric OIDs", () => {
+    it.each<[string, x509.JsonAttributeObject, string, string]>([
+      ["UTF8String", { utf8String: "Hello" }, "1.2.3.4.5=#0c0548656c6c6f", "Hello"],
+      ["PrintableString", { printableString: "Hello" }, "1.2.3.4.5=#130548656c6c6f", "Hello"],
+      ["BMPString", { bmpString: "Hello" }, "1.2.3.4.5=#1e0a00480065006c006c006f", "Hello"],
+      ["IA5String", { ia5String: "Hello" }, "1.2.3.4.5=#160548656c6c6f", "Hello"],
+      ["empty UTF8String", { utf8String: "" }, "1.2.3.4.5=#0c00", ""],
+    ])("encodes %s as BER hex and round-trips", (_, attrValue, expectedText, expectedField) => {
+      const name = new x509.Name([{ "1.2.3.4.5": [attrValue] }]);
+      expect(name.toString()).toBe(expectedText);
+
+      const parsed = new x509.Name(expectedText);
+      expect(parsed.toString()).toBe(expectedText);
+      expect(hex.encode(parsed.toArrayBuffer())).toBe(hex.encode(name.toArrayBuffer()));
+      expect(parsed.getField("1.2.3.4.5")).toEqual([expectedField]);
+      expect(parsed.matchingKey).toBe(name.matchingKey);
+    });
+
+    it("round-trips raw anyValue (OCTET STRING)", () => {
+      const asnName = new asn1X509.Name([
+        new asn1X509.RelativeDistinguishedName([
+          new asn1X509.AttributeTypeAndValue({
+            type: "1.2.3.4.5",
+            value: new asn1X509.AttributeValue({
+              anyValue: toArrayBuffer(hex.decode("04024869")),
+            }),
+          }),
+        ]),
+      ]);
+      const name = new x509.Name(asnName);
+      expect(name.toString()).toBe("1.2.3.4.5=#04024869");
+
+      const parsed = new x509.Name(name.toString());
+      expect(parsed.toString()).toBe("1.2.3.4.5=#04024869");
+      expect(hex.encode(parsed.toArrayBuffer())).toBe(hex.encode(name.toArrayBuffer()));
+      expect(parsed.getField("1.2.3.4.5")).toEqual(["04024869"]);
+      expect(parsed.matchingKey).toBe(name.matchingKey);
+    });
+
+    it("keeps readable text when extraNames maps the OID", () => {
+      const name = new x509.Name([{ "1.2.3.4.5": [{ utf8String: "Hello, world" }] }], { Custom: "1.2.3.4.5" });
+      expect(name.toString()).toBe("Custom=Hello\\, world");
+    });
+
+    it("encodes as BER hex and round-trips when extraNames maps the OID to itself", () => {
+      const extraNames = { "1.2.3.4.5": "1.2.3.4.5" };
+      const name = new x509.Name([{ "1.2.3.4.5": [{ utf8String: "Hello" }] }], extraNames);
+      expect(name.toString()).toBe("1.2.3.4.5=#0c0548656c6c6f");
+
+      const parsed = new x509.Name(name.toString(), extraNames);
+      expect(parsed.toString()).toBe("1.2.3.4.5=#0c0548656c6c6f");
+      expect(hex.encode(parsed.toArrayBuffer())).toBe(hex.encode(name.toArrayBuffer()));
+      expect(parsed.getField("1.2.3.4.5")).toEqual(["Hello"]);
+      expect(parsed.matchingKey).toBe(name.matchingKey);
+    });
+
+    it("encodes as BER hex for OID-prefixed and non-canonical numeric types", () => {
+      const extraNames = { "OID.1.2.3.4.5": "1.2.3.4.5" };
+      const prefixed = new x509.Name([{ "1.2.3.4.5": [{ utf8String: "Hello" }] }], extraNames);
+      expect(prefixed.toString()).toBe("OID.1.2.3.4.5=#0c0548656c6c6f");
+
+      const parsed = new x509.Name(prefixed.toString(), extraNames);
+      expect(hex.encode(parsed.toArrayBuffer())).toBe(hex.encode(prefixed.toArrayBuffer()));
+
+      const nonCanonical = new x509.Name([{ "1.2.03.4.5": [{ utf8String: "Hello" }] }]);
+      expect(nonCanonical.toString()).toBe("1.2.03.4.5=#0c0548656c6c6f");
+    });
+
+    it("returns the hex from getField when the value is not valid BER", () => {
+      const name = new x509.Name("1.2.3.4.5=#0c054865");
+      expect(name.toString()).toBe("1.2.3.4.5=#0c054865");
+      expect(name.getField("1.2.3.4.5")).toEqual(["0c054865"]);
+    });
+
+    it("does not decode hex values with trailing bytes", () => {
+      const trailing = new x509.Name("1.2.3.4.5=#0c014100");
+      const valid = new x509.Name("1.2.3.4.5=#0c0141");
+      expect(trailing.getField("1.2.3.4.5")).toEqual(["0c014100"]);
+      expect(trailing.matchingKey).not.toBe(valid.matchingKey);
+    });
+
+    it("does not decode ASN.1 NULL as an empty string", () => {
+      const nullValue = new x509.Name("1.2.3.4.5=#0500");
+      const emptyString = new x509.Name("1.2.3.4.5=#0c00");
+      expect(nullValue.getField("1.2.3.4.5")).toEqual(["0500"]);
+      expect(nullValue.matchingKey).not.toBe(emptyString.matchingKey);
+    });
+  });
+
   describe("Escaped chars", () => {
     it("# character at the beginning", () => {
       const name = new asn1X509.Name([
         new asn1X509.RelativeDistinguishedName([
           new asn1X509.AttributeTypeAndValue({
-            type: "1.2.3.4.5",
+            type: "2.5.4.3",
             value: new asn1X509.AttributeValue({ printableString: "#tag" }),
           }),
         ]),
       ]);
 
-      assertName(name, "1.2.3.4.5=\\#tag");
+      assertName(name, "CN=\\#tag");
     });
 
     it("space character at the beginning", () => {
       const name = new asn1X509.Name([
         new asn1X509.RelativeDistinguishedName([
           new asn1X509.AttributeTypeAndValue({
-            type: "1.2.3.4.5",
+            type: "2.5.4.3",
             value: new asn1X509.AttributeValue({ printableString: " tag" }),
           }),
         ]),
       ]);
 
-      assertName(name, "1.2.3.4.5=\\ tag");
+      assertName(name, "CN=\\ tag");
     });
 
     it("space character at the end", () => {
       const name = new asn1X509.Name([
         new asn1X509.RelativeDistinguishedName([
           new asn1X509.AttributeTypeAndValue({
-            type: "1.2.3.4.5",
+            type: "2.5.4.3",
             value: new asn1X509.AttributeValue({ printableString: "tag " }),
           }),
         ]),
       ]);
 
-      assertName(name, "1.2.3.4.5=tag\\ ");
+      assertName(name, "CN=tag\\ ");
     });
 
     it("special characters", () => {
       const name = new asn1X509.Name([
         new asn1X509.RelativeDistinguishedName([
           new asn1X509.AttributeTypeAndValue({
-            type: "1.2.3.4.5",
+            type: "2.5.4.3",
             value: new asn1X509.AttributeValue({ printableString: ',+"\\<>;' }),
           }),
         ]),
       ]);
 
-      assertName(name, '1.2.3.4.5=\\,\\+\\"\\\\\\<\\>\\;');
+      assertName(name, 'CN=\\,\\+\\"\\\\\\<\\>\\;');
     });
 
     it("unknown characters", () => {
       const name = new asn1X509.Name([
         new asn1X509.RelativeDistinguishedName([
           new asn1X509.AttributeTypeAndValue({
-            type: "1.2.3.4.5",
+            type: "2.5.4.3",
             value: new asn1X509.AttributeValue({ printableString: "Hello\nworld" }),
           }),
         ]),
       ]);
 
-      assertName(name, "1.2.3.4.5=Hello\\0Aworld");
+      assertName(name, "CN=Hello\\0Aworld");
     });
 
     it("parse quoted value", () => {

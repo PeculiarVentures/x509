@@ -1,11 +1,13 @@
 import { AttributeTypeAndValue, Name as AsnName, RelativeDistinguishedName } from "@peculiar/asn1-x509";
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { hex, isBufferSource, toArrayBuffer, utf8 } from "@peculiar/utils";
-import { getNameMatchingKey } from "./name_matching";
+import { decodeAttributeValue, getNameMatchingKey } from "./name_matching";
 import { hexOptions } from "./utils";
 import { cryptoProvider } from "./provider";
 
 const OID_REGEX = /^[0-2](?:\.(?:0|[1-9][0-9]*))+$/;
+// Types that fromString() reads as an OID
+const NUMERIC_TYPE_REGEX = /^(?:oid\.)?\d+(?:\.\d+)+$/i;
 
 function isOID(id: string) {
   return new RegExp(OID_REGEX).test(id);
@@ -211,7 +213,7 @@ export class Name {
     for (const name of this.asn) {
       for (const rdn of name) {
         if (rdn.type === id) {
-          res.push(rdn.value.toString());
+          res.push(decodeAttributeValue(rdn.value).toString());
         }
       }
     }
@@ -232,17 +234,8 @@ export class Name {
         rdn
           .map((o) => {
             const type = this.getName(o.type) || o.type;
-            const value = o.value.anyValue
-              ? // If the AttributeValue is of a type which does not have a string
-                // representation defined for it, then it is simply encoded as an
-                // octothorpe character ('#' ASCII 35) followed by the hexadecimal
-                // representation of each of the bytes of the BER encoding of the X.500
-                // AttributeValue
-                `#${hex.encode(o.value.anyValue)}`
-              : // Otherwise, if the AttributeValue is of a type which has a string
-                // representation, the value is converted first to a UTF-8 string
-                // according to its syntax specification
-                escape(o.value.toString());
+            // RFC 4514 section 2.4: non-string values and values for numeric OID types are encoded as '#' followed by BER hex
+            const value = o.value.anyValue || NUMERIC_TYPE_REGEX.test(type) ? `#${hex.encode(o.value.anyValue ?? AsnConvert.serialize(o.value))}` : escape(o.value.toString());
 
             return `${type}=${value}`;
           })
