@@ -279,7 +279,7 @@ class ChainBuildContext {
     return certificate instanceof X509Certificate || "tbs" in this.readForeignCertificate(this.inputs.get(certificate)!);
   }
 
-  /** Returns the same key for names that match by RFC 5280 section 7.1. */
+  /** Returns the name comparison key used to find issuers. */
   public getNameKey(certificate: X509Certificate, field: CertificateNameField): string {
     const data = this.inputs.get(certificate)!;
     const key = data.keys[field];
@@ -406,7 +406,8 @@ export class X509ChainBuilder {
    * When the child has a usable AKI key identifier, matching SKIs rank ahead of absent or unreadable SKIs,
    * followed by mismatched SKIs. Complete DER breaks ties. Identifiers only rank candidates.
    * Determinism applies to the DER path; DER-identical objects are represented by the first instance added.
-   * Subject and issuer names are matched by the rules of RFC 5280 section 7.1.
+   * Both build methods match subject and issuer names using RFC 5280 section 7.1, with exact comparison for case-ignore
+   * values longer than 1024 UTF-16 code units.
    * Does not validate dates, CA constraints, usage, policies, or revocation, except for the issuer checks that
    * {@link X509ChainBuildToAnchorParams.checkIssuerConstraints} turns on. Partial paths are never returned.
    * @param cert Starting certificate

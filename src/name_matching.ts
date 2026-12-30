@@ -4,6 +4,7 @@ import { CASE_FOLDING_RANGES, CASE_FOLDING_STRINGS, PROHIBITED, SPACES } from ".
 
 const ID_DOMAIN_COMPONENT = "0.9.2342.19200300.100.1.25";
 const ID_EMAIL_ADDRESS = "1.2.840.113549.1.9.1";
+const MAX_CASE_IGNORE_LENGTH = 1024;
 
 /** Attribute types whose values are compared with caseIgnoreMatch (RFC 4519, X.520) */
 const CASE_IGNORE_TYPES: ReadonlySet<string> = new Set([
@@ -70,10 +71,16 @@ function foldCase(value: string): string {
 /**
  * Prepares a string for caseIgnoreMatch by RFC 4518 section 2, as RFC 5280 section 7.1 requires.
  *
- * Returns `undefined` if the string has a code point that section 2.4 prohibits. No mapping or normalization creates or
- * removes one, so this is checked before the normalization, which knows newer Unicode versions than the RFC.
+ * Returns `undefined` for strings over 1024 UTF-16 code units or with a code point that section 2.4 prohibits.
+ * No mapping or normalization creates or removes a prohibited code point, so this is checked before the normalization,
+ * which knows newer Unicode versions than the RFC.
  */
 function prepareCaseIgnoreString(value: string): string | undefined {
+  // Bound the work done by Unicode normalization on untrusted names.
+  if (value.length > MAX_CASE_IGNORE_LENGTH) {
+    return undefined;
+  }
+
   const text = value.replace(MAPPED_TO_SPACE, " ").replace(MAPPED_TO_NOTHING, "");
   if (PROHIBITED.test(text)) {
     return undefined;
@@ -101,19 +108,18 @@ function getAttributeKey({ type, value }: AttributeTypeAndValue): string {
     if (prepared !== undefined) {
       return JSON.stringify([type, "prepared", prepared]);
     }
-    // The comparison is undefined by RFC 4518. Such a value matches only the very same string, so a name always matches
-    // itself and nothing else becomes equal.
+    // Values that cannot be prepared match only the same decoded text.
   }
 
   return JSON.stringify([type, "string", text]);
 }
 
 /**
- * Returns a key that is the same for all distinguished names that match by RFC 5280 section 7.1.
+ * Returns a distinguished name key for comparison using RFC 5280 section 7.1.
  *
  * The order of RDNs is significant, the order of attributes in a multi-valued RDN is not. Attribute values are compared
  * by the matching rule of their type, regardless of the ASN.1 string type. Values of other types must be the same, and so
- * must values with code points that RFC 4518 prohibits (among them all that were not assigned in Unicode 3.2).
+ * must case-ignore values that exceed the preparation length limit or contain code points that RFC 4518 prohibits.
  */
 export function getNameMatchingKey(name: AsnName): string {
   return JSON.stringify(Array.from(name, (rdn) => Array.from(rdn, getAttributeKey).sort()));
