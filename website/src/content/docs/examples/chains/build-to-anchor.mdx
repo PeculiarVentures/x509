@@ -6,7 +6,7 @@ sidebar:
 
 import RunnableExample from "~/components/RunnableExample.astro";
 
-`buildToAnchor()` searches alternative certificate paths until it reaches an explicitly configured trust anchor. It returns certificates in **signer → anchor** order, including both endpoints. It never returns a partial path. The existing [`build()`](/x509/examples/chains/build-chain/) method retains its first-issuer selection, partial-chain results, and existing errors.
+`buildToAnchor()` searches alternative certificate paths until it reaches an explicitly configured trust anchor. It returns certificates in **signer → anchor** order, including both endpoints. It never returns a partial path. The existing [`build()`](/x509/examples/chains/build-chain/) method follows the first eligible issuer and can return a partial chain when no further issuer is found.
 
 The example includes a card certificate with a damaged signature. Its public key still verifies the partition, but its own signature cannot be confirmed by the root. The search backtracks from that branch and finds the original card.
 
@@ -34,36 +34,44 @@ To require paths to several roots, make a separate call for each root and the ap
 
 ## Alternative paths and cycles
 
-Issuer names are matched by the rules of [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. So must values with characters that [RFC 4518, section 2.4](https://www.rfc-editor.org/rfc/rfc4518.html#section-2.4) prohibits, among them those that were added after Unicode 3.2. A name match only selects candidates: every link in a returned path has a verified signature.
+Issuer names are matched using [RFC 5280, section 7.1](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.1), as in `build()`. Differences in letter case, insignificant spaces, ASN.1 string type (such as PrintableString and UTF8String), and attribute order within a multi-valued RDN are ignored. The order of RDNs is significant, and values of attribute types without a known matching rule must be the same. So must case-ignore values with characters that [RFC 4518, section 2.4](https://www.rfc-editor.org/rfc/rfc4518.html#section-2.4) prohibits, among them those that were added after Unicode 3.2. Case-ignore values longer than 1024 UTF-16 code units must have identical decoded text. A name match only selects candidates: every link in a returned path has a verified signature.
 
-The search uses depth-first backtracking. Same-name issuer candidates are ranked as follows:
+The search uses depth-first backtracking. Same-name trust anchors come first. When the current certificate has a usable AKI key identifier, the search ranks the remaining same-name candidates in this order.
 
-1. Configured trust anchors.
-2. Other candidates whose SKI matches the current certificate's AKI key identifier.
-3. Other same-name candidates.
+1. Candidates with matching SKIs.
+2. Candidates with absent or unreadable SKIs.
+3. Candidates with mismatched SKIs.
 
-Within each group, complete DER bytes determine the order. AKI/SKI values are ordering hints: absent, mismatched, or unreadable identifiers do not exclude a signature-valid issuer. The sequence of DER certificates in the returned path is independent of pool and anchor array order for the same certificates, parameters, and crypto-provider behavior. It is not necessarily the shortest path.
+Within each group, complete DER bytes determine the order. When the AKI key identifier is absent or unreadable, the search orders all same-name candidates after the anchors by DER. Candidates in every group remain eligible for signature verification. The sequence of DER certificates in the returned path is independent of pool and anchor array order for the same certificates, parameters, and crypto-provider behavior. It is not necessarily the shortest path.
 
 DER-identical input certificates are deduplicated. A repeated certificate in the current path rejects that branch, while other branches remain available. A repeated distinguished name is not itself a cycle. Self-issued key rollover is supported. An untrusted self-signed certificate does not end the search: a cross-certificate may still connect it to a configured anchor.
 
-For DER-identical copies, the returned object is the first instance added: the starting certificate, then anchors in their supplied order, then the pool in its supplied order. Reordering duplicates can therefore change object reference identity (`===`) while preserving the same DER path. Compare DER when checking which certificate was selected independently of its instance.
+For DER-identical copies, the returned object is the first instance added. The starting certificate comes first, then anchors in their supplied order, then the pool in its supplied order. A pool entry from another library copy is skipped if its DER cannot be parsed for issuer lookup. Reordering duplicates can therefore change object reference identity (`===`) while preserving the same DER path. Compare DER when checking which certificate was selected independently of its instance.
 
 The pool and anchor arrays are snapshotted at the start of each call and are not mutated. Signature-verification outcomes are cached by child/issuer pair only for that call. Changing `builder.certificates` affects subsequent calls.
 
 ## Search limits
 
-`X509ChainBuilder.defaultLimits` is a frozen object. Optional overrides are merged with these defaults:
+`X509ChainBuilder.defaultLimits` is a frozen object. Both methods merge optional overrides with these defaults.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `maxDepth` | `16` | Maximum certificates in a path, including signer and anchor |
-| `maxSearchSteps` | `10_000` | Total child/issuer pairs considered across all branches |
+| `maxCertificates` | `1_024` | Total input certificates, including the signer, pool and explicit anchors |
+| `maxTotalBytes` | `4_194_304` | Total DER bytes across those same inputs |
+| `maxDepth` | `16` | Maximum certificates in a path, including both endpoints |
+| `maxSearchSteps` | `10_000` | Candidate checks during traversal |
+| `maxVerificationBytes` | `67_108_864` | Total encoded certificate bytes charged across signature verification attempts |
+| `maxVerificationAttempts` | `128` | Verification attempts that require work from the crypto provider |
 
-Each considered pair costs a step, including cache hits, cycles, invalid signatures, and verification errors. Each step performs at most one signature verification. Limits must be positive safe integers; invalid values throw `RangeError`.
+The input limits count duplicates, including an anchor that is also in the pool. They apply even when the starting certificate is already trusted. The builder checks these limits after the caller constructs the certificate objects. Applications should bound the size and count of untrusted inputs before constructing certificates.
 
-A depth limit prunes only the affected branch. A shorter alternative can still succeed. Exhausting the step budget stops the entire search. If no path is found and any potential branch was pruned by depth, the result is `LIMIT_EXCEEDED`, not `NO_PATH`.
+Both methods read chain metadata from other copies of the package using the default ASN.1 parser limits. A certificate constructed with relaxed parser limits can exceed these limits. Skipped pool entries still count toward input limits, and parse errors for an explicit start or anchor surface when the search needs its metadata. Selected extension values from local certificates use the defaults or the stricter limits supplied when the certificate was constructed.
 
-These limits bound traversal, not input parsing, certificate sizes, or pool preparation. Applications processing untrusted evidence should separately bound its bytes and certificate count before parsing it.
+For `buildToAnchor()`, each considered child/issuer pair costs a step, including cache hits, cycles, invalid signatures, and verification errors. Both methods charge one verification attempt and the combined DER size of the child and issuer before importing a key for verification. A failed import still consumes the budget. Reusing a cached anchored result costs only a search step. A self-signature check in `build()` charges one verification attempt and the DER size of the current certificate. All limits must be positive safe integers. Invalid values throw `RangeError`.
+
+A depth limit prunes only the affected branch. A shorter alternative can still succeed. Exhausting the step budget stops the entire search. If no path is found after a branch was pruned by depth, or another limit stops the operation, the builder reports `LIMIT_EXCEEDED`.
+
+Applications with larger legitimate inputs can supply larger limits per call. Prefer passing only certificates relevant to the operation and choosing overrides from the expected pool size, DER bytes and path depth. Handle `LIMIT_EXCEEDED` separately from `NO_PATH` when reporting failures. If you enumerate every possible `error.limit` value, include `maxCertificates`, `maxTotalBytes`, `maxVerificationBytes`, and `maxVerificationAttempts`.
 
 ## Failure diagnostics
 
@@ -103,11 +111,11 @@ controller.abort();
 await pending; // Rejects with controller.signal.reason.
 ```
 
-Cancellation is cooperative during preparation and between search operations, including cache-only traversal. It propagates the signal's original reason, rather than a chain-search error. An in-flight WebCrypto operation is not interrupted, so this is not a hard deadline for individual cryptographic operations. Omitting the third argument uses `cryptoProvider.get()`, as `build()` does.
+Cancellation is cooperative during preparation and between search operations, including cache-only traversal. It propagates the signal's original reason. The builder yields through `setTimeout` whether or not the caller supplies a signal. Between units of work, it checks for roughly 10 ms of elapsed time when a monotonic clock is available. It also yields at a work-count checkpoint. Individual operations can take longer, and an in-flight WebCrypto operation completes before the builder can act on cancellation. In tests, use real timers or advance fake timers asynchronously while the build is pending. `buildToAnchor()` takes its crypto provider as the third argument, and `build()` takes it as the second. Both use `cryptoProvider.get()` by default.
 
 ## Scope of validation
 
-A successful return confirms a signature-linked path to the explicitly configured anchor. It does **not** validate certificate dates, path length constraints, name constraints, policies, critical extensions, or revocation. Applications must apply the validation and trust policies they require.
+A successful return confirms a signature-linked path to the explicitly configured anchor. It does **not** validate certificate dates, path length constraints, name constraints, policies, critical extensions, or revocation. Applications must apply the validation and trust policies they require. Issuer selection decodes only the extensions it uses. A parsing error in an unrelated extension can still surface when an application accesses that extension.
 
 By default, whether an issuer may sign certificates isn't checked. With `checkIssuerConstraints: true`, the search skips issuers, anchors included, whose Basic Constraints have `cA=false`, whose Key Usage lacks `keyCertSign`, or that can't be parsed for this check within the default ASN.1 limits. Issuers without these extensions are still used, and a starting certificate that is itself an anchor isn't checked.
 

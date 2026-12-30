@@ -76,6 +76,28 @@ describe("Name.matchingKey", () => {
     }
   });
 
+  it("uses exact string comparison above the case-ignore length limit", () => {
+    const atLimit = "a".repeat(1024);
+    const overLimit = `${atLimit}a`;
+
+    expect(matches(cn(atLimit), cn(atLimit.toUpperCase()))).toBe(true);
+    expect(matches(cn(overLimit), cn(overLimit.toUpperCase()))).toBe(false);
+    expect(matches(cn(overLimit), [{ CN: [{ printableString: overLimit }] }])).toBe(true);
+  });
+
+  it("checks the length before mapping characters", () => {
+    const atLimit = "a".repeat(1024);
+    expect(matches(cn(atLimit), cn(`${atLimit}\u00ad`))).toBe(false);
+  });
+
+  it("measures the length in UTF-16 code units", () => {
+    const atLimit = "\u{20000}".repeat(511) + "Ca";
+    const overLimit = `${atLimit}b`;
+
+    expect(matches(cn(atLimit), cn(atLimit.toUpperCase()))).toBe(true);
+    expect(matches(cn(overLimit), cn(overLimit.toUpperCase()))).toBe(false);
+  });
+
   it("ignores the order of attributes in an RDN, but not the order of RDNs", () => {
     expect(matches([{ O: ["Org"], CN: ["Name"] }], [{ CN: ["name"], O: ["org"] }])).toBe(true);
     expect(matches([{ O: ["Org"] }, { CN: ["Name"] }], [{ CN: ["Name"] }, { O: ["Org"] }])).toBe(false);

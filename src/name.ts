@@ -416,8 +416,9 @@ export class Name {
   }
 
   /**
-   * Gets a key that is the same for all names that match by the rules of RFC 5280 section 7.1.
-   * It is meant for comparison only, its format may change
+   * Gets a name comparison key based on RFC 5280 section 7.1.
+   * Case-ignore values longer than 1024 UTF-16 code units are compared exactly.
+   * The key is meant for comparison only and its format may change.
    * @internal
    */
   public get matchingKey(): string {
