@@ -1,6 +1,14 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as x509 from "./index";
 
+function expectTextExport(path: x509.X509Certificates, ...subjects: string[]) {
+  const text = path.toString("text");
+  for (const subject of subjects) {
+    expect(text).toContain(`Subject: ${subject}`);
+  }
+  expect(path.export("text")).toBe(text);
+}
+
 describe("X509ChainBuilder with a starting certificate from another package copy", () => {
   const crypto = x509.cryptoProvider.get();
   const algorithm = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
@@ -23,14 +31,6 @@ describe("X509ChainBuilder with a starting certificate from another package copy
     foreignLeaf = new otherCopy.X509Certificate(leaf.rawData);
     foreignRoot = new otherCopy.X509Certificate(root.rawData);
   });
-
-  function expectTextExport(path: x509.X509Certificates, ...subjects: string[]) {
-    const text = path.toString("text");
-    for (const subject of subjects) {
-      expect(text).toContain(`Subject: ${subject}`);
-    }
-    expect(path.export("text")).toBe(text);
-  }
 
   it("keeps the starting certificate in a chain built in pool order", async () => {
     const builder = new x509.X509ChainBuilder({ certificates: [root] });
